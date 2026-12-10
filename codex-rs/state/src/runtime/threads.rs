@@ -4016,6 +4016,7 @@ mod tests {
                     last_usage_includes_reasoning: None,
                     last_token_usage: codex_protocol::protocol::TokenUsage::default(),
                     model_context_window: None,
+                    model_turns_since_compact: None,
                 }),
                 rate_limits: None,
             },

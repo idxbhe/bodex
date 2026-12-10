@@ -2378,6 +2378,10 @@ pub struct ThreadTokenUsage {
     // TODO(aibrahim): make this not optional
     #[ts(type = "number | null")]
     pub model_context_window: Option<i64>,
+    /// Model responses completed since the last compaction.
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub model_turns_since_compact: Option<i64>,
 }
 
 impl From<CoreTokenUsageInfo> for ThreadTokenUsage {
@@ -2386,6 +2390,7 @@ impl From<CoreTokenUsageInfo> for ThreadTokenUsage {
             total: value.total_token_usage.into(),
             last: value.last_token_usage.into(),
             model_context_window: value.model_context_window,
+            model_turns_since_compact: value.model_turns_since_compact,
         }
     }
 }

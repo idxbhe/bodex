@@ -201,6 +201,10 @@ pub struct ConfigToml {
     #[schemars(range(min = 0, max = 100))]
     pub model_post_turn_compact_threshold_percent: Option<u8>,
 
+    /// Automatic compaction policy. See docs/config.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact: Option<AutoCompactConfigToml>,
+
     /// Default approval policy for executing commands.
     #[schemars(with = "Option<crate::schema::ConfigAskForApproval>")]
     pub approval_policy: Option<AskForApproval>,
@@ -884,6 +888,62 @@ pub fn effective_sandbox_mode(
     } else {
         mode
     }
+}
+
+/// Automatic compaction policy configuration.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct AutoCompactConfigToml {
+    /// Enable automatic compaction. Defaults to true.
+    pub enabled: Option<bool>,
+    /// Context-window usage percentage that triggers compaction. Zero disables the context guard.
+    #[schemars(range(min = 0, max = 100))]
+    pub context_threshold_percent: Option<u8>,
+    /// Provider/model-turn limit. When unset, only the context guard applies.
+    pub model_turn_limit: Option<u32>,
+    /// Compact this many model turns before `model_turn_limit`.
+    pub model_turn_safety_margin: Option<u32>,
+    /// Use recent token growth to compact before the next request overflows.
+    pub predictive: Option<bool>,
+    /// Minimum model turns between soft-trigger compactions.
+    pub min_model_turns_between_compactions: Option<u32>,
+    /// Cooldown between soft-trigger compactions.
+    pub cooldown_seconds: Option<u64>,
+    /// What to do when the provider returns a model-turn-limit error.
+    pub on_limit_error: Option<AutoCompactOnLimitErrorToml>,
+    /// Provider-specific overrides.
+    #[serde(default)]
+    pub providers: HashMap<String, AutoCompactOverrideToml>,
+    /// Model-specific overrides. Applied after provider overrides.
+    #[serde(default)]
+    pub models: HashMap<String, AutoCompactOverrideToml>,
+}
+
+/// Provider/model-specific overrides for automatic compaction.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]
+#[serde(default)]
+#[schemars(deny_unknown_fields)]
+pub struct AutoCompactOverrideToml {
+    pub enabled: Option<bool>,
+    #[schemars(range(min = 0, max = 100))]
+    pub context_threshold_percent: Option<u8>,
+    pub model_turn_limit: Option<u32>,
+    pub model_turn_safety_margin: Option<u32>,
+    pub predictive: Option<bool>,
+    pub min_model_turns_between_compactions: Option<u32>,
+    pub cooldown_seconds: Option<u64>,
+    pub on_limit_error: Option<AutoCompactOnLimitErrorToml>,
+}
+
+/// Reaction to a provider model-turn-limit error.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoCompactOnLimitErrorToml {
+    Off,
+    #[default]
+    Warn,
+    CompactAndRetry,
 }
 
 impl TryFrom<toml::Value> for ConfigToml {

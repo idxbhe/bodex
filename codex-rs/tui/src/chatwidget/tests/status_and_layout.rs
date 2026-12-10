@@ -416,6 +416,8 @@ async fn context_indicator_shows_used_tokens_when_window_unknown() {
             ..TokenUsage::default()
         },
         model_context_window: None,
+
+        model_turns_since_compact: None,
     };
 
     handle_token_count(&mut chat, Some(token_info.clone()));

@@ -2694,6 +2694,12 @@ pub struct TokenUsageInfo {
     // TODO(aibrahim): make this not optional
     #[ts(type = "number | null")]
     pub model_context_window: Option<i64>,
+    /// Model responses completed since the last compaction.
+    ///
+    /// The provider's session limit counts model turns, not Codex user turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model_turns_since_compact: Option<i64>,
 }
 
 impl TokenUsageInfo {
@@ -2710,6 +2716,7 @@ impl TokenUsageInfo {
                 last_usage_includes_reasoning: None,
                 last_token_usage: TokenUsage::default(),
                 model_context_window,
+                model_turns_since_compact: None,
             },
         };
         info.total_token_usage.add_assign(last);
@@ -2743,6 +2750,7 @@ impl TokenUsageInfo {
             last_usage_includes_reasoning: None,
             last_token_usage: TokenUsage::default(),
             model_context_window: Some(context_window),
+            model_turns_since_compact: None,
         };
         info.fill_to_context_window(context_window);
         info
@@ -7032,6 +7040,7 @@ mod tests {
             last_usage_includes_reasoning: None,
             last_token_usage: TokenUsage::default(),
             model_context_window: Some(258_400),
+            model_turns_since_compact: None,
         });
         let last = TokenUsage {
             input_tokens: 10,
@@ -7060,6 +7069,7 @@ mod tests {
             last_usage_includes_reasoning: None,
             last_token_usage: TokenUsage::default(),
             model_context_window: Some(258_400),
+            model_turns_since_compact: None,
         });
         let last = TokenUsage {
             input_tokens: 10,

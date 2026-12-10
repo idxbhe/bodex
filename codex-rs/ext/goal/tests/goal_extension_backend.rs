@@ -1863,6 +1863,8 @@ impl GoalExtensionHarness {
             last_usage_includes_reasoning: None,
             last_token_usage: last_usage.clone(),
             model_context_window: None,
+
+            model_turns_since_compact: None,
         };
         for contributor in self.registry.token_usage_contributors() {
             contributor

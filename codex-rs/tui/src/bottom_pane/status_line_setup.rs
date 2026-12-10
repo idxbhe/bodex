@@ -139,6 +139,19 @@ pub(crate) enum StatusLineItem {
     #[strum(to_string = "thread-id", serialize = "session-id")]
     SessionId,
 
+    /// Number of model responses since the last compaction.
+    #[strum(
+        to_string = "model-turn-count",
+        serialize = "model-turns",
+        serialize = "turn-count",
+        serialize = "turns"
+    )]
+    ModelTurnCount,
+
+    /// Number of model steps completed in the current turn.
+    #[strum(to_string = "step-count", serialize = "steps")]
+    StepCount,
+
     /// Effective processing tier for the current model.
     FastMode,
 
@@ -225,6 +238,8 @@ impl StatusLineItem {
                 "Estimated current-thread cost in USD (Enterprise workspaces only; omitted when unavailable)"
             }
             StatusLineItem::SessionId => "Current thread identifier (omitted until thread starts)",
+            StatusLineItem::ModelTurnCount => "Number of model responses since the last compaction",
+            StatusLineItem::StepCount => "Number of model steps completed in the current turn",
             StatusLineItem::FastMode => "Effective processing tier for the current model",
             StatusLineItem::Daybreak => "Whether Daybreak is enabled for this thread",
             StatusLineItem::RawOutput => "Whether raw scrollback mode is active",
@@ -269,6 +284,8 @@ impl StatusLineItem {
             StatusLineItem::ThreadCredits => StatusSurfacePreviewItem::ThreadCredits,
             StatusLineItem::EstimatedThreadCost => StatusSurfacePreviewItem::EstimatedThreadCost,
             StatusLineItem::SessionId => StatusSurfacePreviewItem::SessionId,
+            StatusLineItem::ModelTurnCount => StatusSurfacePreviewItem::ModelTurnCount,
+            StatusLineItem::StepCount => StatusSurfacePreviewItem::StepCount,
             StatusLineItem::FastMode => StatusSurfacePreviewItem::FastMode,
             StatusLineItem::Daybreak => StatusSurfacePreviewItem::Daybreak,
             StatusLineItem::RawOutput => StatusSurfacePreviewItem::RawOutput,
@@ -494,6 +511,33 @@ mod tests {
         assert_eq!(
             "context-usage".parse::<StatusLineItem>(),
             Ok(StatusLineItem::ContextUsed)
+        );
+    }
+
+    #[test]
+    fn model_turn_count_is_selectable_id() {
+        assert_eq!(
+            StatusLineItem::ModelTurnCount.to_string(),
+            "model-turn-count"
+        );
+        for alias in ["model-turn-count", "model-turns", "turn-count", "turns"] {
+            assert_eq!(
+                alias.parse::<StatusLineItem>(),
+                Ok(StatusLineItem::ModelTurnCount)
+            );
+        }
+    }
+
+    #[test]
+    fn step_count_is_selectable_id() {
+        assert_eq!(StatusLineItem::StepCount.to_string(), "step-count");
+        assert_eq!(
+            "step-count".parse::<StatusLineItem>(),
+            Ok(StatusLineItem::StepCount)
+        );
+        assert_eq!(
+            "steps".parse::<StatusLineItem>(),
+            Ok(StatusLineItem::StepCount)
         );
     }
 

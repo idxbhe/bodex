@@ -73,6 +73,9 @@ pub(crate) struct TokenUsageInfo {
     pub(crate) total_token_usage: TokenUsage,
     pub(crate) last_token_usage: TokenUsage,
     pub(crate) model_context_window: Option<i64>,
+    /// Model responses completed since the last compaction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) model_turns_since_compact: Option<i64>,
 }
 
 impl fmt::Display for TokenUsage {

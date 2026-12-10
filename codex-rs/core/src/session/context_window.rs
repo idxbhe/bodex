@@ -1,6 +1,8 @@
 use super::session::Session;
 use super::turn_context::TurnContext;
+use crate::config::AutoCompactOnLimitError;
 use crate::config::Config;
+use codex_analytics::CompactionReason;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
 use codex_protocol::openai_models::ModelInfo;
 
@@ -17,6 +19,14 @@ pub(crate) struct ContextWindowTokenStatus {
     pub(crate) full_context_window_limit_reached: bool,
     pub(crate) token_limit_reached: bool,
     pub(crate) turn_end_compaction_threshold_reached: bool,
+    /// Whether the configurable auto-compaction policy requests compaction.
+    pub(crate) auto_compact_needed: bool,
+    /// Reason selected by the auto-compaction policy.
+    pub(crate) auto_compact_reason: Option<CompactionReason>,
+    /// Model responses completed since the last compaction.
+    pub(crate) model_turns_since_compact: i64,
+    /// Configured model-turn limit, when any.
+    pub(crate) model_turn_limit: Option<i64>,
 }
 
 fn tokens_remaining(limit: Option<i64>, used: i64) -> Option<i64> {
@@ -119,6 +129,50 @@ async fn context_window_token_status_with_config(
                     >= i128::from(limit) * i128::from(post_turn_percent)
             }));
 
+    let auto_config = config
+        .auto_compact
+        .resolve(&config.model_provider_id, &model_info.slug);
+    let model_turns_since_compact = sess.model_turns_since_compact().await;
+    let model_turn_limit = auto_config.model_turn_limit.map(i64::from);
+    let last_usage_total = sess.last_token_usage_total().await;
+    let projected_context_tokens = active_context_tokens.saturating_add(last_usage_total);
+    let context_percent = |tokens: i64| {
+        full_context_window_limit
+            .filter(|limit| *limit > 0)
+            .map(|limit| (i128::from(tokens) * 100 / i128::from(limit)) as i64)
+            .unwrap_or(0)
+    };
+    let context_threshold = i64::from(auto_config.context_threshold_percent);
+    let context_threshold_reached = auto_config.enabled
+        && context_threshold > 0
+        && full_context_window_limit.is_some()
+        && context_percent(active_context_tokens) >= context_threshold;
+    let predicted_context_threshold_reached = auto_config.enabled
+        && auto_config.predictive
+        && context_threshold > 0
+        && full_context_window_limit.is_some()
+        && context_percent(projected_context_tokens) >= context_threshold;
+    let auto_compact_signals = super::auto_compact_policy::AutoCompactSignals {
+        enabled: auto_config.enabled && sess.allows_auto_compaction(),
+        token_limit_reached,
+        context_threshold_reached,
+        predicted_context_threshold_reached,
+        model_turns_since_compact,
+        model_turn_limit,
+        model_turn_safety_margin: i64::from(auto_config.model_turn_safety_margin),
+        provider_turn_limit_hit: sess.provider_turn_limit_hit().await,
+        compact_on_limit_error: matches!(
+            auto_config.on_limit_error,
+            AutoCompactOnLimitError::CompactAndRetry
+        ),
+        last_compaction_at: sess.last_compaction_at().await,
+        min_model_turns_between_compactions: i64::from(
+            auto_config.min_model_turns_between_compactions,
+        ),
+        cooldown: std::time::Duration::from_secs(auto_config.cooldown_seconds),
+    };
+    let auto_compact_reason = super::auto_compact_policy::trigger(&auto_compact_signals);
+
     ContextWindowTokenStatus {
         active_context_tokens,
         auto_compact_scope_tokens,
@@ -129,5 +183,9 @@ async fn context_window_token_status_with_config(
         full_context_window_limit_reached,
         token_limit_reached,
         turn_end_compaction_threshold_reached,
+        auto_compact_needed: auto_compact_reason.is_some(),
+        auto_compact_reason,
+        model_turns_since_compact,
+        model_turn_limit,
     }
 }

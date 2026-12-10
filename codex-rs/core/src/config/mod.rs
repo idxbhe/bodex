@@ -27,6 +27,9 @@ use codex_config::SandboxModeRequirement;
 use codex_config::Sourced;
 use codex_config::ThreadConfigLoader;
 use codex_config::apply_default_gcp_auth;
+use codex_config::config_toml::AutoCompactConfigToml;
+use codex_config::config_toml::AutoCompactOnLimitErrorToml;
+use codex_config::config_toml::AutoCompactOverrideToml;
 use codex_config::config_toml::CircuitBreakAction;
 use codex_config::config_toml::ConfigToml;
 use codex_config::config_toml::DEFAULT_PROJECT_DOC_MAX_BYTES;
@@ -658,6 +661,197 @@ pub struct GuardianInferenceProvider {
     pub info: ModelProviderInfo,
 }
 
+/// Reaction to a provider model-turn-limit error.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AutoCompactOnLimitError {
+    Off,
+    #[default]
+    Warn,
+    CompactAndRetry,
+}
+
+impl From<AutoCompactOnLimitErrorToml> for AutoCompactOnLimitError {
+    fn from(value: AutoCompactOnLimitErrorToml) -> Self {
+        match value {
+            AutoCompactOnLimitErrorToml::Off => Self::Off,
+            AutoCompactOnLimitErrorToml::Warn => Self::Warn,
+            AutoCompactOnLimitErrorToml::CompactAndRetry => Self::CompactAndRetry,
+        }
+    }
+}
+
+/// Provider/model-specific overrides for automatic compaction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoCompactOverride {
+    pub enabled: Option<bool>,
+    pub context_threshold_percent: Option<u8>,
+    pub model_turn_limit: Option<u32>,
+    pub model_turn_safety_margin: Option<u32>,
+    pub predictive: Option<bool>,
+    pub min_model_turns_between_compactions: Option<u32>,
+    pub cooldown_seconds: Option<u64>,
+    pub on_limit_error: Option<AutoCompactOnLimitError>,
+}
+
+impl From<AutoCompactOverrideToml> for AutoCompactOverride {
+    fn from(value: AutoCompactOverrideToml) -> Self {
+        Self {
+            enabled: value.enabled,
+            context_threshold_percent: value.context_threshold_percent.map(|v| v.min(100)),
+            model_turn_limit: value.model_turn_limit,
+            model_turn_safety_margin: value.model_turn_safety_margin,
+            predictive: value.predictive,
+            min_model_turns_between_compactions: value.min_model_turns_between_compactions,
+            cooldown_seconds: value.cooldown_seconds,
+            on_limit_error: value.on_limit_error.map(Into::into),
+        }
+    }
+}
+
+/// Effective automatic compaction policy.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoCompactConfig {
+    pub enabled: bool,
+    pub context_threshold_percent: u8,
+    pub model_turn_limit: Option<u32>,
+    pub model_turn_safety_margin: u32,
+    pub predictive: bool,
+    pub min_model_turns_between_compactions: u32,
+    pub cooldown_seconds: u64,
+    pub on_limit_error: AutoCompactOnLimitError,
+    pub providers: HashMap<String, AutoCompactOverride>,
+    pub models: HashMap<String, AutoCompactOverride>,
+}
+
+impl Default for AutoCompactConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            context_threshold_percent: 0,
+            model_turn_limit: None,
+            model_turn_safety_margin: 10,
+            predictive: true,
+            min_model_turns_between_compactions: 5,
+            cooldown_seconds: 60,
+            on_limit_error: AutoCompactOnLimitError::Warn,
+            providers: HashMap::new(),
+            models: HashMap::new(),
+        }
+    }
+}
+
+impl AutoCompactConfig {
+    pub fn from_toml(config: Option<AutoCompactConfigToml>) -> Self {
+        let Some(config) = config else {
+            return Self::default();
+        };
+        let defaults = Self::default();
+        Self {
+            enabled: config.enabled.unwrap_or(defaults.enabled),
+            context_threshold_percent: config
+                .context_threshold_percent
+                .unwrap_or(defaults.context_threshold_percent)
+                .min(100),
+            model_turn_limit: config.model_turn_limit.or(defaults.model_turn_limit),
+            model_turn_safety_margin: config
+                .model_turn_safety_margin
+                .unwrap_or(defaults.model_turn_safety_margin),
+            predictive: config.predictive.unwrap_or(defaults.predictive),
+            min_model_turns_between_compactions: config
+                .min_model_turns_between_compactions
+                .unwrap_or(defaults.min_model_turns_between_compactions),
+            cooldown_seconds: config
+                .cooldown_seconds
+                .unwrap_or(defaults.cooldown_seconds),
+            on_limit_error: config
+                .on_limit_error
+                .map(Into::into)
+                .unwrap_or(defaults.on_limit_error),
+            providers: config
+                .providers
+                .into_iter()
+                .map(|(key, value)| (key, value.into()))
+                .collect(),
+            models: config
+                .models
+                .into_iter()
+                .map(|(key, value)| (key, value.into()))
+                .collect(),
+        }
+    }
+
+    /// Resolves the policy for one provider/model pair.
+    ///
+    /// Precedence: model override > provider override > global.
+    pub fn resolve(&self, provider_id: &str, model: &str) -> ResolvedAutoCompact {
+        let mut resolved = ResolvedAutoCompact::from(self);
+        if let Some(provider) = self.providers.get(provider_id) {
+            resolved.apply(provider);
+        }
+        if let Some(model) = self.models.get(model) {
+            resolved.apply(model);
+        }
+        resolved
+    }
+}
+
+/// Auto-compaction policy resolved for one provider/model pair.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedAutoCompact {
+    pub enabled: bool,
+    pub context_threshold_percent: u8,
+    pub model_turn_limit: Option<u32>,
+    pub model_turn_safety_margin: u32,
+    pub predictive: bool,
+    pub min_model_turns_between_compactions: u32,
+    pub cooldown_seconds: u64,
+    pub on_limit_error: AutoCompactOnLimitError,
+}
+
+impl From<&AutoCompactConfig> for ResolvedAutoCompact {
+    fn from(config: &AutoCompactConfig) -> Self {
+        Self {
+            enabled: config.enabled,
+            context_threshold_percent: config.context_threshold_percent,
+            model_turn_limit: config.model_turn_limit,
+            model_turn_safety_margin: config.model_turn_safety_margin,
+            predictive: config.predictive,
+            min_model_turns_between_compactions: config.min_model_turns_between_compactions,
+            cooldown_seconds: config.cooldown_seconds,
+            on_limit_error: config.on_limit_error,
+        }
+    }
+}
+
+impl ResolvedAutoCompact {
+    fn apply(&mut self, overrides: &AutoCompactOverride) {
+        if let Some(value) = overrides.enabled {
+            self.enabled = value;
+        }
+        if let Some(value) = overrides.context_threshold_percent {
+            self.context_threshold_percent = value.min(100);
+        }
+        if let Some(value) = overrides.model_turn_limit {
+            self.model_turn_limit = Some(value);
+        }
+        if let Some(value) = overrides.model_turn_safety_margin {
+            self.model_turn_safety_margin = value;
+        }
+        if let Some(value) = overrides.predictive {
+            self.predictive = value;
+        }
+        if let Some(value) = overrides.min_model_turns_between_compactions {
+            self.min_model_turns_between_compactions = value;
+        }
+        if let Some(value) = overrides.cooldown_seconds {
+            self.cooldown_seconds = value;
+        }
+        if let Some(value) = overrides.on_limit_error {
+            self.on_limit_error = value;
+        }
+    }
+}
+
 /// Application configuration loaded from disk and merged with overrides.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -704,6 +898,9 @@ pub struct Config {
 
     /// Percentage of the model's full context window at which background compaction starts.
     pub async_compaction_threshold_percent: u8,
+
+    /// Configurable automatic compaction policy.
+    pub auto_compact: AutoCompactConfig,
 
     /// Key into the model_providers map that specifies which provider to use.
     pub model_provider_id: String,
@@ -4870,6 +5067,7 @@ impl Config {
                 .model_post_turn_compact_threshold_percent
                 .unwrap_or_default(),
             async_compaction_threshold_percent,
+            auto_compact: AutoCompactConfig::from_toml(cfg.auto_compact),
             model_provider_id,
             model_provider,
             guardian_model_provider: None,

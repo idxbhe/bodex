@@ -88,6 +88,8 @@ fn visible_in_dot(item: StatusSurfacePreviewItem) -> bool {
             | WeeklyLimit
             | CodexVersion
             | SessionId
+            | ModelTurnCount
+            | StepCount
             | RawOutput
             | WorkspaceHeadline
             | Profile
@@ -912,6 +914,14 @@ impl ChatWidget {
                 .status_line_thread_cost_micros()
                 .and_then(format_estimated_usd_micros),
             StatusLineItem::SessionId => self.thread_id.map(|id| id.to_string()),
+            StatusLineItem::ModelTurnCount => {
+                let count = self.turn_lifecycle.model_turn_count();
+                (count > 0).then(|| format!("Model turns {count}"))
+            }
+            StatusLineItem::StepCount => {
+                let count = self.turn_lifecycle.step_count();
+                (count > 0).then(|| format!("Step {count}"))
+            }
             StatusLineItem::FastMode => Some(
                 self.processing_tier_display_name()
                     .unwrap_or("Standard")
@@ -975,6 +985,8 @@ impl ChatWidget {
             StatusSurfacePreviewItem::ThreadCredits => StatusLineItem::ThreadCredits,
             StatusSurfacePreviewItem::EstimatedThreadCost => StatusLineItem::EstimatedThreadCost,
             StatusSurfacePreviewItem::SessionId => StatusLineItem::SessionId,
+            StatusSurfacePreviewItem::ModelTurnCount => StatusLineItem::ModelTurnCount,
+            StatusSurfacePreviewItem::StepCount => StatusLineItem::StepCount,
             StatusSurfacePreviewItem::FastMode => StatusLineItem::FastMode,
             StatusSurfacePreviewItem::Daybreak => StatusLineItem::Daybreak,
             StatusSurfacePreviewItem::RawOutput => StatusLineItem::RawOutput,

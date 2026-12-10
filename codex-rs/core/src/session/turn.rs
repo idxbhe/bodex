@@ -819,7 +819,9 @@ pub(crate) async fn run_turn(
                 let should_roll_over = reset_requested
                     || (auto_compaction_enabled
                         && needs_follow_up
-                        && (token_limit_reached || candidate.is_some()));
+                        && (token_limit_reached
+                            || token_status.auto_compact_needed
+                            || candidate.is_some()));
                 if auto_compaction_enabled {
                     let allow_auto_compact_fallback = !should_roll_over && !token_limit_reached;
                     super::token_budget::maybe_record(
@@ -838,7 +840,9 @@ pub(crate) async fn run_turn(
                         Arc::clone(&step_context),
                         Arc::clone(&step_context),
                         &mut client_session,
-                        CompactionReason::ContextLimit,
+                        token_status
+                            .auto_compact_reason
+                            .unwrap_or(CompactionReason::ContextLimit),
                         CompactionPhase::MidTurn,
                         candidate,
                     )
@@ -961,7 +965,8 @@ pub(crate) async fn run_turn(
                             turn_context.as_ref(),
                         )
                         .await;
-                        let foreground_due = token_status.turn_end_compaction_threshold_reached;
+                        let foreground_due = token_status.turn_end_compaction_threshold_reached
+                            || token_status.auto_compact_needed;
                         let candidate =
                             super::async_compaction::take_ready(&sess, &turn_context).await;
                         if (foreground_due || candidate.is_some())
@@ -970,7 +975,9 @@ pub(crate) async fn run_turn(
                                 Arc::clone(&step_context),
                                 Arc::clone(&step_context),
                                 &mut client_session,
-                                CompactionReason::ContextLimit,
+                                token_status
+                                    .auto_compact_reason
+                                    .unwrap_or(CompactionReason::ContextLimit),
                                 CompactionPhase::PostTurn,
                                 candidate,
                             )
@@ -1833,8 +1840,8 @@ async fn run_pre_sampling_compact(
         super::context_window::context_window_token_status(sess.as_ref(), turn_context.as_ref())
             .await;
     let candidate = super::async_compaction::take_ready(sess, turn_context).await;
-    // Compact if the configured auto-compaction budget or usable context window is exhausted.
-    if token_status.token_limit_reached || candidate.is_some() {
+    // Compact if the configured auto-compaction policy, budget, or usable context is exhausted.
+    if token_status.auto_compact_needed || token_status.token_limit_reached || candidate.is_some() {
         // Pre-turn compaction runs before run_turn creates the normal sampling step.
         let step_context = sess
             .capture_step_context(Arc::clone(turn_context), cancellation_token)
@@ -1844,7 +1851,9 @@ async fn run_pre_sampling_compact(
             Arc::clone(&step_context),
             step_context,
             client_session,
-            CompactionReason::ContextLimit,
+            token_status
+                .auto_compact_reason
+                .unwrap_or(CompactionReason::ContextLimit),
             CompactionPhase::PreTurn,
             candidate,
         )

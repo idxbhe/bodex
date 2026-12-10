@@ -91,9 +91,17 @@ impl ChatWidget {
                 }
             }
             ServerNotification::ThreadTokenUsageUpdated(notification) => {
-                self.set_token_info(Some(token_usage_info_from_app_server(
-                    notification.token_usage,
-                )));
+                let turn_id = notification.turn_id;
+                let info = token_usage_info_from_app_server(notification.token_usage);
+                match info.model_turns_since_compact {
+                    Some(count) => self.turn_lifecycle.set_model_turn_count(count),
+                    None => self
+                        .turn_lifecycle
+                        .record_model_turn(info.total_token_usage.total_tokens),
+                }
+                self.turn_lifecycle
+                    .record_step_usage(&turn_id, info.total_token_usage.total_tokens);
+                self.set_token_info(Some(info));
             }
             ServerNotification::ThreadNameUpdated(notification) => {
                 match ThreadId::from_string(&notification.thread_id) {
@@ -196,12 +204,14 @@ impl ChatWidget {
                 self.handle_turn_completed_notification(notification, replay_kind);
             }
             ServerNotification::ItemStarted(notification) => {
+                self.turn_lifecycle.mark_model_output(&notification.turn_id);
                 self.handle_item_started_notification(notification, replay_kind);
             }
             ServerNotification::ItemCompleted(notification) => {
                 self.handle_item_completed_notification(notification, replay_kind);
             }
             ServerNotification::AgentMessageDelta(notification) => {
+                self.turn_lifecycle.mark_model_output(&notification.turn_id);
                 self.restore_realtime_transcripts_before_turn(&notification.turn_id);
                 if !self
                     .transcript
@@ -220,10 +230,12 @@ impl ChatWidget {
                 }
             }
             ServerNotification::PlanDelta(notification) => {
+                self.turn_lifecycle.mark_model_output(&notification.turn_id);
                 self.restore_realtime_transcripts_before_turn(&notification.turn_id);
                 self.on_plan_delta(notification.delta);
             }
             ServerNotification::ReasoningSummaryTextDelta(notification) => {
+                self.turn_lifecycle.mark_model_output(&notification.turn_id);
                 if !self.is_realtime_delegated_reasoning_item(
                     &notification.turn_id,
                     &notification.item_id,
@@ -234,6 +246,7 @@ impl ChatWidget {
                 }
             }
             ServerNotification::ReasoningTextDelta(notification) => {
+                self.turn_lifecycle.mark_model_output(&notification.turn_id);
                 if self.config.show_raw_agent_reasoning
                     && !self.is_realtime_delegated_reasoning_item(
                         &notification.turn_id,
@@ -245,6 +258,7 @@ impl ChatWidget {
                 }
             }
             ServerNotification::ReasoningSummaryPartAdded(notification) => {
+                self.turn_lifecycle.mark_model_output(&notification.turn_id);
                 if !self.is_realtime_delegated_reasoning_item(
                     &notification.turn_id,
                     &notification.item_id,
@@ -506,7 +520,9 @@ impl ChatWidget {
             | ServerNotification::AccountLoginCompleted(_)
             | ServerNotification::ProjectChanged(_)
             | ServerNotification::ThreadProjectUpdated(_) => {}
-            ServerNotification::ContextCompacted(_) => {}
+            ServerNotification::ContextCompacted(_) => {
+                self.turn_lifecycle.reset_model_turns();
+            }
         }
         // Tool and hook activity can recreate a hidden row with its default
         // heading. Restore the selected status before that row is rendered.

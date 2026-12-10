@@ -3286,6 +3286,8 @@ async fn record_initial_history_seeds_token_info_from_rollout() {
             codex_rollout_budget_units: None,
         },
         model_context_window: Some(1_000),
+
+        model_turns_since_compact: None,
     };
     let info2 = TokenUsageInfo {
         total_token_usage: TokenUsage {
@@ -3308,6 +3310,8 @@ async fn record_initial_history_seeds_token_info_from_rollout() {
             codex_rollout_budget_units: None,
         },
         model_context_window: Some(2_000),
+
+        model_turns_since_compact: None,
     };
 
     rollout_items.push(RolloutItem::EventMsg(EventMsg::TokenCount(
@@ -3451,6 +3455,8 @@ async fn recompute_token_usage_updates_model_context_window() {
             last_usage_includes_reasoning: None,
             last_token_usage: TokenUsage::default(),
             model_context_window: Some(258_400),
+
+            model_turns_since_compact: None,
         }));
     }
 
@@ -3582,6 +3588,8 @@ async fn record_token_usage_info_notifies_extension_contributors(
             crate::session::TokenUsageContext::SpendingOnly => first_usage.clone(),
         },
         model_context_window: turn_context.model_context_window(),
+
+        model_turns_since_compact: None,
     };
     let expected = vec![
         RecordedTokenUsage {
@@ -3593,6 +3601,8 @@ async fn record_token_usage_info_notifies_extension_contributors(
                 last_usage_includes_reasoning: Some(true),
                 last_token_usage: first_usage,
                 model_context_window: turn_context.model_context_window(),
+
+                model_turns_since_compact: None,
             },
             saw_session_store: true,
             saw_thread_store: true,
@@ -3611,6 +3621,8 @@ async fn record_token_usage_info_notifies_extension_contributors(
                 },
                 last_token_usage: second_usage,
                 model_context_window: turn_context.model_context_window(),
+
+                model_turns_since_compact: None,
             },
             saw_session_store: true,
             saw_thread_store: true,
@@ -12872,6 +12884,8 @@ async fn set_total_token_usage(sess: &Session, total_token_usage: TokenUsage) {
         last_usage_includes_reasoning: None,
         last_token_usage: TokenUsage::default(),
         model_context_window: None,
+
+        model_turns_since_compact: None,
     }));
 }
 

@@ -72,6 +72,7 @@ impl StatusLineAccent {
             StatusLineItem::CodexVersion
             | StatusLineItem::Hostname
             | StatusLineItem::SessionId
+            | StatusLineItem::ModelTurnCount
             | StatusLineItem::Profile => Self::Metadata,
             StatusLineItem::FastMode | StatusLineItem::Daybreak | StatusLineItem::RawOutput => {
                 Self::Mode
@@ -81,7 +82,7 @@ impl StatusLineAccent {
             StatusLineItem::ThreadName
             | StatusLineItem::ThreadTitle
             | StatusLineItem::WorkspaceHeadline => Self::Thread,
-            StatusLineItem::TaskProgress => Self::Progress,
+            StatusLineItem::TaskProgress | StatusLineItem::StepCount => Self::Progress,
         }
     }
 

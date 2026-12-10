@@ -136,6 +136,8 @@ pub fn create_fake_rollout_with_token_usage(
                 codex_rollout_budget_units: None,
             },
             model_context_window: Some(200_000),
+
+            model_turns_since_compact: None,
         }),
         rate_limits: None,
     }))?;

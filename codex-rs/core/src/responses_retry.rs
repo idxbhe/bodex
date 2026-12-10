@@ -74,6 +74,11 @@ pub(crate) struct ExhaustedResponseRetry {
     pub(crate) retry_at: Option<tokio::time::Instant>,
 }
 
+fn is_provider_model_turn_limit_error(err: &CodexErr) -> bool {
+    let message = format!("{err}\n{err:?}").to_ascii_lowercase();
+    message.contains("session_turn_limit_exceeded") || message.contains("model turns")
+}
+
 /// Returns `Ok(())` when the caller should retry the request loop, or the original error when
 /// it is terminal or the retry budget is exhausted.
 #[tracing::instrument(level = "trace", skip_all, fields(request = ?request))]
@@ -86,6 +91,11 @@ pub(crate) async fn handle_response_stream_error(
     request: ResponsesStreamRequest,
 ) -> Result<(), CodexErr> {
     let turn_context = &step_context.turn;
+    if matches!(request, ResponsesStreamRequest::Sampling)
+        && is_provider_model_turn_limit_error(&err)
+    {
+        sess.mark_provider_turn_limit_hit().await;
+    }
     if matches!(request, ResponsesStreamRequest::Sampling)
         && matches!(err.details(), CodexErrorDetails::ContentFilter)
     {

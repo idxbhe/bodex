@@ -206,6 +206,7 @@ fn token_count_item(last_model_visible_tokens: i64) -> RolloutItem {
             last_usage_includes_reasoning: None,
             last_token_usage: usage,
             model_context_window: None,
+            model_turns_since_compact: None,
         }),
         rate_limits: None,
     }))

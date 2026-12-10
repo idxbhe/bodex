@@ -12,6 +12,7 @@ use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
+use std::time::Instant;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -253,6 +254,7 @@ use codex_protocol::error::Result as CodexResult;
 use codex_protocol::exec_output::StreamOutput;
 
 pub(crate) mod async_compaction;
+pub(crate) mod auto_compact_policy;
 mod audio_transcript_capture;
 pub(crate) mod file_audio;
 pub(crate) use file_audio::FileAudioDurations;
@@ -1843,8 +1845,37 @@ impl Session {
     /// should use this accessor instead of `total_token_usage`, because the app-server
     /// notification includes both total and last-turn usage.
     pub(crate) async fn token_usage_info(&self) -> Option<TokenUsageInfo> {
-        let state = self.state.lock().await;
-        state.token_info()
+        let mut state = self.state.lock().await;
+        let mut info = state.token_info();
+        if let Some(info) = &mut info {
+            info.model_turns_since_compact = Some(state.model_turns_since_compact());
+        }
+        info
+    }
+
+    pub(crate) async fn model_turns_since_compact(&self) -> i64 {
+        self.state.lock().await.model_turns_since_compact()
+    }
+
+    pub(crate) async fn last_compaction_at(&self) -> Option<Instant> {
+        self.state.lock().await.last_compaction_at()
+    }
+
+    pub(crate) async fn last_token_usage_total(&self) -> i64 {
+        self.state
+            .lock()
+            .await
+            .token_info()
+            .map(|info| info.last_token_usage.total_tokens)
+            .unwrap_or(0)
+    }
+
+    pub(crate) async fn provider_turn_limit_hit(&self) -> bool {
+        self.state.lock().await.provider_turn_limit_hit()
+    }
+
+    pub(crate) async fn mark_provider_turn_limit_hit(&self) {
+        self.state.lock().await.mark_provider_turn_limit_hit();
     }
 
     pub(crate) async fn last_sampling_cot_removed(&self) -> Option<bool> {
@@ -1982,6 +2013,13 @@ impl Session {
                 if let Some(info) = Self::last_token_info_from_rollout(&rollout_items) {
                     let mut state = self.state.lock().await;
                     state.set_token_info(Some(info));
+                    state.set_model_turn_response_ids(Self::model_turn_response_ids_from_rollout(
+                        &rollout_items,
+                    ));
+                } else {
+                    self.state.lock().await.set_model_turn_response_ids(
+                        Self::model_turn_response_ids_from_rollout(&rollout_items),
+                    );
                 }
                 self.state.lock().await.latest_token_usage_record =
                     Self::last_token_usage_record_from_rollout(&rollout_items);
@@ -2028,6 +2066,13 @@ impl Session {
                 if let Some(info) = Self::last_token_info_from_rollout(&rollout_items) {
                     let mut state = self.state.lock().await;
                     state.set_token_info(Some(info));
+                    state.set_model_turn_response_ids(Self::model_turn_response_ids_from_rollout(
+                        &rollout_items,
+                    ));
+                } else {
+                    self.state.lock().await.set_model_turn_response_ids(
+                        Self::model_turn_response_ids_from_rollout(&rollout_items),
+                    );
                 }
                 self.state.lock().await.latest_token_usage_record =
                     Self::last_token_usage_record_from_rollout(&rollout_items);
@@ -2266,6 +2311,23 @@ impl Session {
             } => ev.info.clone(),
             _ => None,
         })
+    }
+
+    /// Rebuilds the provider's model-turn set from persisted response records.
+    ///
+    /// Only responses after the latest compaction belong to the current provider session.
+    fn model_turn_response_ids_from_rollout(rollout_items: &[RolloutItem]) -> HashSet<String> {
+        let start = rollout_items
+            .iter()
+            .rposition(|item| matches!(item, RolloutItem::Compacted(_)))
+            .map_or(0, |index| index + 1);
+        rollout_items[start..]
+            .iter()
+            .filter_map(|item| match item {
+                RolloutItem::TokenUsageRecord(record) => Some(record.response_id.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     fn last_token_usage_record_from_rollout(
@@ -5453,6 +5515,8 @@ impl Session {
         {
             let mut state = self.state.lock().await;
             state.queue_pending_session_start_source(codex_hooks::SessionStartSource::Compact);
+            state.reset_model_turns();
+            state.record_compaction(Instant::now());
         }
         true
     }
@@ -6239,6 +6303,11 @@ impl Session {
         usage: Option<&TokenUsage>,
         incomplete_error: bool,
     ) {
+        {
+            let mut state = self.state.lock().await;
+            state.record_model_turn(response_id);
+            state.clear_provider_turn_limit_hit();
+        }
         let Some(usage) = usage else {
             return;
         };
@@ -6327,6 +6396,7 @@ impl Session {
                             last_usage_includes_reasoning: None,
                             last_token_usage: TokenUsage::default(),
                             model_context_window: turn_context.model_context_window(),
+                            model_turns_since_compact: None,
                         });
                         info.total_token_usage.add_assign(token_usage);
                         state.set_token_info(Some(info.clone()));
@@ -6389,6 +6459,7 @@ impl Session {
                 last_usage_includes_reasoning: None,
                 last_token_usage: TokenUsage::default(),
                 model_context_window: None,
+                model_turns_since_compact: None,
             });
 
             info.last_token_usage = TokenUsage {

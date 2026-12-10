@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Weak;
+use std::time::Instant;
 
 use super::auto_compact_window::AutoCompactWindow;
 use super::auto_compact_window::AutoCompactWindowIds;
@@ -96,6 +97,14 @@ pub(crate) struct SessionState {
     pub(crate) history_reset: CancellationToken,
     pub(crate) latest_rate_limits: Option<RateLimitSnapshot>,
     pub(crate) latest_token_usage_record: Option<TokenUsageRecord>,
+    /// Response IDs of model turns completed since the last compaction.
+    ///
+    /// The provider's session limit counts model turns, not Codex user turns.
+    model_turn_response_ids: HashSet<String>,
+    /// Timestamp of the last completed compaction, used for auto-compact cooldowns.
+    last_compaction_at: Option<Instant>,
+    /// Set when the provider reports its model-turn limit.
+    provider_turn_limit_hit: bool,
     pub(crate) mcp_dependency_prompted: HashSet<String>,
     /// Settings used by the latest regular user turn, used for turn-to-turn
     /// model/realtime handling on subsequent regular turns (including full-context
@@ -158,6 +167,9 @@ impl SessionState {
             history_reset: CancellationToken::new(),
             latest_rate_limits: None,
             latest_token_usage_record: None,
+            model_turn_response_ids: HashSet::new(),
+            last_compaction_at: None,
+            provider_turn_limit_hit: false,
             last_sampling_cot_removed: None,
             mcp_dependency_prompted: HashSet::new(),
             previous_turn_settings: None,
@@ -424,7 +436,55 @@ impl SessionState {
     pub(crate) fn token_info_and_rate_limits(
         &self,
     ) -> (Option<TokenUsageInfo>, Option<RateLimitSnapshot>) {
-        (self.token_info(), self.latest_rate_limits.clone())
+        let mut info = self.token_info();
+        if let Some(info) = &mut info {
+            info.model_turns_since_compact = Some(self.model_turns_since_compact());
+        }
+        (info, self.latest_rate_limits.clone())
+    }
+
+    /// Records one completed model response for the provider's model-turn count.
+    pub(crate) fn record_model_turn(&mut self, response_id: &str) {
+        self.model_turn_response_ids.insert(response_id.to_string());
+    }
+
+    /// Replaces the model-turn set, used when seeding a resumed thread from its rollout.
+    pub(crate) fn set_model_turn_response_ids(&mut self, response_ids: HashSet<String>) {
+        self.model_turn_response_ids = response_ids;
+    }
+
+    /// Clears the model-turn count when a compaction starts a new provider session.
+    pub(crate) fn reset_model_turns(&mut self) {
+        self.model_turn_response_ids.clear();
+    }
+
+    /// Number of completed model responses since the last compaction.
+    pub(crate) fn model_turns_since_compact(&self) -> i64 {
+        i64::try_from(self.model_turn_response_ids.len()).unwrap_or(i64::MAX)
+    }
+
+    /// Records a completed compaction for cooldown and policy bookkeeping.
+    pub(crate) fn record_compaction(&mut self, now: Instant) {
+        self.last_compaction_at = Some(now);
+        self.provider_turn_limit_hit = false;
+    }
+
+    pub(crate) fn last_compaction_at(&self) -> Option<Instant> {
+        self.last_compaction_at
+    }
+
+    /// Marks that the provider rejected a request at its model-turn limit.
+    pub(crate) fn mark_provider_turn_limit_hit(&mut self) {
+        self.provider_turn_limit_hit = true;
+    }
+
+    pub(crate) fn provider_turn_limit_hit(&self) -> bool {
+        self.provider_turn_limit_hit
+    }
+
+    /// A successful model response proves the request could still be served.
+    pub(crate) fn clear_provider_turn_limit_hit(&mut self) {
+        self.provider_turn_limit_hit = false;
     }
 
     pub(crate) fn set_token_usage_full(&mut self, context_window: i64) {
