@@ -38,7 +38,7 @@ jobs:
 #           fetch-depth: 0
 #
 #       - name: Install Rust
-#         run: rustup toolchain install 1.99.1 --component rustfmt clippy rust-src
+#         run: rustup toolchain install 1.99.1 --component rustfmt --component clippy --component rust-src
 #
 #       - name: Install Linux build dependencies
 #         run: |
@@ -90,7 +90,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install Rust
-        run: rustup toolchain install 1.99.1 --component rustfmt clippy rust-src
+        run: rustup toolchain install 1.99.1 --component rustfmt --component clippy --component rust-src
         shell: bash
 
       - name: Cache Cargo
