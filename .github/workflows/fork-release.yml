@@ -126,11 +126,9 @@ jobs:
     timeout-minutes: 360
     env:
       # The C: drive is small on hosted Windows runners; keep the big
-      # Cargo, target, and sccache directories on D:.
+      # Cargo and target directories on D:.
       CARGO_HOME: D:/c
       CARGO_TARGET_DIR: D:/t
-      SCCACHE_DIR: D:/s
-      SCCACHE_CACHE_SIZE: "4G"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -142,7 +140,7 @@ jobs:
         shell: pwsh
         run: |
           try {
-            Add-MpPreference -ExclusionPath "D:\c", "D:\t", "D:\s", "$env:GITHUB_WORKSPACE" -ErrorAction Stop
+            Add-MpPreference -ExclusionPath "D:\c", "D:\t", "$env:GITHUB_WORKSPACE" -ErrorAction Stop
           } catch {
             Write-Host "Defender exclusions skipped: $_"
           }
@@ -167,9 +165,6 @@ jobs:
         with:
           target: x86_64-pc-windows-msvc
 
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.6
-
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
@@ -186,8 +181,6 @@ jobs:
         shell: pwsh
         env:
           CARGO_BUILD_JOBS: "2"
-          RUSTC_WRAPPER: sccache
-          SCCACHE_GHA_ENABLED: "true"
         run: |
           cargo build -p codex-cli --bin codex --release
           cargo build -p codex-code-mode-host --bin codex-code-mode-host --release
