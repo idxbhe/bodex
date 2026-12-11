@@ -173,7 +173,8 @@ jobs:
           # visible to the same tag, so saving here would be wasted.
           cache-targets: "false"
           cache-directories: D:/t
-          key: fork-release-windows
+          add-job-id-key: "false"
+          key: fork-release-windows-v2
           save-if: "false"
 
       - name: Build codex package binaries

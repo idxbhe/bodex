@@ -77,8 +77,10 @@ jobs:
           # only picks up as an extra directory.
           cache-targets: "false"
           cache-directories: D:/t
-          key: fork-release-windows
-          cache-on-failure: true
+          # Share one key between this workflow and fork-release; the
+          # default job-id suffix would make each job restore its own cache.
+          add-job-id-key: "false"
+          key: fork-release-windows-v2
 
       - name: Build codex package binaries
         working-directory: codex-rs
