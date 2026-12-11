@@ -108,20 +108,28 @@ jobs:
           workspaces: codex-rs -> target
           key: fork-release-windows
 
-      - name: Build codex
+      - name: Build codex package binaries
         working-directory: codex-rs
         shell: pwsh
         env:
           CARGO_BUILD_JOBS: "2"
-        run: cargo build -p codex-cli --bin codex --release
+        run: |
+          cargo build -p codex-cli --bin codex --release
+          cargo build -p codex-code-mode-host --bin codex-code-mode-host --release
+          cargo build -p codex-exec-server-cli --bin codex-exec-server --release
+          cargo build -p codex-windows-sandbox --bins --release
 
       - name: Package
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item "$env:CARGO_TARGET_DIR\release\codex.exe" dist\codex.exe
-          Compress-Archive -Path dist\codex.exe -DestinationPath "dist\codex-${env:RELEASE_TAG}-x86_64-pc-windows-msvc.zip" -Force
-          Remove-Item dist\codex.exe
+          $package = "dist\codex-package"
+          New-Item -ItemType Directory -Force "$package\bin", "$package\codex-resources" | Out-Null
+          Copy-Item "$env:CARGO_TARGET_DIR\release\codex.exe" "$package\bin\"
+          Copy-Item "$env:CARGO_TARGET_DIR\release\codex-code-mode-host.exe" "$package\bin\"
+          Copy-Item "$env:CARGO_TARGET_DIR\release\codex-exec-server.exe" "$package\bin\"
+          Copy-Item "$env:CARGO_TARGET_DIR\release\codex-command-runner.exe" "$package\codex-resources\"
+          Copy-Item "$env:CARGO_TARGET_DIR\release\codex-windows-sandbox-setup.exe" "$package\codex-resources\"
+          Compress-Archive -Path "$package\*" -DestinationPath "dist\codex-${env:RELEASE_TAG}-x86_64-pc-windows-msvc.zip" -Force
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
@@ -137,6 +145,12 @@ jobs:
     if: always() && needs.build-windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
@@ -147,6 +161,7 @@ jobs:
       - name: Create or update release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           shopt -s nullglob
