@@ -24,6 +24,8 @@ env:
   RUST_MIN_STACK: "33554432"
   CARGO_PROFILE_RELEASE_LTO: "false"
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  # Skip PDB/DWARF generation: the release zip ships binaries only.
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
 
 jobs:
 #   build-linux:
@@ -91,6 +93,15 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
+
+      - name: Exclude build paths from Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "C:\c", "C:\t", "$env:GITHUB_WORKSPACE" -ErrorAction Stop
+          } catch {
+            Write-Host "Defender exclusions skipped: $_"
+          }
 
       - name: Enable Windows long paths
         shell: pwsh
