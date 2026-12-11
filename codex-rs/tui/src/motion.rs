@@ -6,8 +6,6 @@
 use std::time::Duration;
 use std::time::Instant;
 
-use crate::terminal_palette::StdoutColorLevel;
-use crate::terminal_palette::stdout_color_level;
 use crate::text_formatting::contains_rtl_or_arabic_number;
 use crate::tui::FrameRequester;
 use ratatui::style::Stylize;
@@ -17,6 +15,8 @@ use ratatui::text::Span;
 mod shimmer;
 
 use shimmer::shimmer_spans;
+
+pub(crate) const ACTIVITY_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MotionMode {
@@ -59,7 +59,7 @@ pub(crate) fn loading_glyph_with_delay(
     mode: MotionMode,
     requester: &FrameRequester,
 ) -> &'static str {
-    const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    const FRAMES: [&str; 10] = ACTIVITY_FRAMES;
     if mode == MotionMode::Reduced {
         return "◌";
     }
@@ -103,15 +103,8 @@ pub(crate) fn shimmer_text(text: &str, motion_mode: MotionMode) -> Vec<Span<'sta
 
 fn animated_activity_indicator(start_time: Option<Instant>) -> Span<'static> {
     let elapsed = start_time.map(|st| st.elapsed()).unwrap_or_default();
-    if stdout_color_level() == StdoutColorLevel::TrueColor {
-        shimmer_spans("•")
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| "•".into())
-    } else {
-        let blink_on = (elapsed.as_millis() / 600).is_multiple_of(2);
-        if blink_on { "•".into() } else { "◦".dim() }
-    }
+    let frame = elapsed.as_millis() / 80;
+    ACTIVITY_FRAMES[usize::try_from(frame).unwrap_or_default() % ACTIVITY_FRAMES.len()].yellow()
 }
 
 #[cfg(test)]

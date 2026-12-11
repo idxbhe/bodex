@@ -12,9 +12,11 @@ use crate::motion::activity_indicator;
 use crate::render::highlight::highlight_bash_to_lines;
 use crate::terminal_hyperlinks::HyperlinkLine;
 use codex_ansi_escape::ansi_escape_line;
+use codex_utils_elapsed::format_duration;
 use ratatui::style::Modifier;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
+use ratatui::text::Span;
 
 impl ExecCell {
     pub(super) fn command_disclosure(&self, width: u16) -> Option<ActivityDisclosure> {
@@ -79,7 +81,7 @@ impl ExecCell {
         }
         let nonzero_exit = call.output.as_ref().filter(|output| output.exit_code != 0);
         let marker = if nonzero_exit.is_some() {
-            "•".bold()
+            "✗".red().bold()
         } else if self.is_active() {
             activity_indicator(
                 call.start_time,
@@ -88,7 +90,7 @@ impl ExecCell {
             )
             .unwrap_or_else(|| "•".dim())
         } else {
-            "•".green().bold()
+            "✓".green().bold()
         };
         let title = if let Some(output) = nonzero_exit {
             format!("Exited (status {})", output.exit_code)
@@ -103,27 +105,36 @@ impl ExecCell {
         // Highlight before clipping so the compact row keeps the same shell token colors.
         let mut command_lines = highlight_bash_to_lines(&script).into_iter();
         let mut header = command_lines.next().unwrap_or_default();
-        header
-            .spans
-            .splice(0..0, [marker, " ".into(), title.bold(), " ".into()]);
-        if command_lines.next().is_some() {
-            header.push_span(" …");
+        let timer = call
+            .duration
+            .or_else(|| call.start_time.map(|started| started.elapsed()))
+            .map(format_duration);
+        let mut prefix: Vec<Span<'static>> = vec![marker, " ".into(), title.bold(), " ".into()];
+        if let Some(timer) = timer {
+            prefix.push(Span::from(format!("{timer} ")).dim());
         }
+        header.spans.splice(0..0, prefix);
         let mut lines = vec![clipped_line(header, width)];
+        for line in command_lines {
+            let mut line = line;
+            line.spans.insert(/*index*/ 0, "  │ ".dim());
+            lines.push(clipped_line(line, width));
+        }
         if let Some(output) = &call.output {
-            let tail: Vec<_> = output.lines().rev().take(DETAIL_PREVIEW_LINES).collect();
-            for (index, raw) in tail.into_iter().rev().enumerate() {
+            let mut rendered = 0;
+            for raw in output.lines() {
                 let mut line = ansi_escape_line(raw.as_ref());
                 line.spans.insert(
                     /*index*/ 0,
-                    if index == 0 { "  └ " } else { "    " }.dim(),
+                    if rendered == 0 { "  └ " } else { "    " }.dim(),
                 );
                 line.spans.iter_mut().for_each(|span| {
                     span.style = span.style.add_modifier(Modifier::DIM);
                 });
                 lines.push(clipped_line(line, width));
+                rendered += 1;
             }
-            if lines.len() == 1 && !call.is_unified_exec_interaction() {
+            if rendered == 0 && !call.is_unified_exec_interaction() {
                 lines.push(clipped_line(Line::from("  └ (no output)".dim()), width));
             }
         }

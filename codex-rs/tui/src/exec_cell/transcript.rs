@@ -10,6 +10,7 @@ use crate::terminal_hyperlinks::adaptive_wrap_hyperlink_lines;
 use crate::terminal_hyperlinks::plain_hyperlink_lines;
 use crate::wrapping::RtOptions;
 use codex_ansi_escape::ansi_escape_line;
+use codex_protocol::parse_command::ParsedCommand;
 use codex_utils_elapsed::format_duration;
 use ratatui::prelude::*;
 
@@ -24,6 +25,61 @@ impl ExecCell {
             if i > 0 {
                 lines.push("".into());
             }
+            let (running, finished, target) = match call.parsed.as_slice() {
+                [ParsedCommand::Read { name, .. }] => ("Reading", "Read", name.clone()),
+                [
+                    ParsedCommand::Search {
+                        query: Some(query),
+                        path,
+                        ..
+                    },
+                ] => {
+                    let target = match path {
+                        Some(path) => format!("{query} in {path}"),
+                        None => query.clone(),
+                    };
+                    ("Searching for", "Searched for", target)
+                }
+                [
+                    ParsedCommand::Search {
+                        path: Some(path), ..
+                    },
+                ] => ("Searching files in", "Searched files in", path.clone()),
+                [ParsedCommand::ListFiles { path, .. }] => (
+                    "Listing files in",
+                    "Listed files in",
+                    path.as_deref().unwrap_or(".").to_owned(),
+                ),
+                _ => ("Running", "Ran", strip_bash_lc_and_escape(&call.command)),
+            };
+            let active = call.duration.is_none();
+            let marker = if active {
+                super::render::activity_marker(call.start_time, self.animations_enabled())
+            } else if call
+                .output
+                .as_ref()
+                .is_some_and(|output| output.exit_code != 0)
+            {
+                "✗".red().bold()
+            } else {
+                "✓".green().bold()
+            };
+            let timer = call
+                .duration
+                .or_else(|| call.start_time.map(|started| started.elapsed()))
+                .map(format_duration);
+            let mut header = Line::from(vec![
+                marker,
+                " ".into(),
+                (if active { running } else { finished }).bold(),
+                " ".into(),
+                target.into(),
+            ]);
+            if let Some(timer) = timer {
+                header.push_span(format!(" · {timer}").dim());
+            }
+            lines.push(header.into());
+
             let script = strip_bash_lc_and_escape(&call.command);
             let highlighted_script = highlight_bash_to_lines(&script);
             let cmd_display = adaptive_wrap_hyperlink_lines(
@@ -57,10 +113,6 @@ impl ExecCell {
                             format!(" ({})", output.exit_code).into(),
                         ])
                     };
-                    if let Some(duration) = call.duration {
-                        let duration = format_duration(duration);
-                        result.push_span(format!(" • {duration}").dim());
-                    }
                     lines.push(result.into());
                 }
             }

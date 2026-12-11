@@ -6,6 +6,8 @@
 use super::*;
 use crate::app_event::ConsolidationScrollbackReflow;
 use crate::markdown_render::ListSpacing;
+use std::time::Duration;
+use std::time::Instant;
 
 fn streamed_message_matches_completed(streamed: &str, completed: &str) -> bool {
     streamed == completed || streamed.strip_suffix('\n') == Some(completed)
@@ -38,6 +40,8 @@ impl ChatWidget {
             return;
         }
         self.status_state.reasoning_item_id = Some(id);
+        self.status_state.reasoning_started_at = Some(Instant::now());
+        self.bottom_pane.reset_status_timer(Duration::ZERO);
         self.reasoning_buffer.clear();
         self.reasoning_summary_parts.clear();
         self.restore_reasoning_status_header();
@@ -491,6 +495,9 @@ impl ChatWidget {
             let reasoning_parts = std::mem::take(&mut self.reasoning_summary_parts);
             let mut cell =
                 history_cell::new_reasoning_summary_block(reasoning_parts, &self.config.cwd);
+            if let Some(started_at) = self.status_state.reasoning_started_at {
+                cell.set_duration(started_at.elapsed());
+            }
             if let Some(id) = &self.status_state.reasoning_item_id {
                 cell.set_source_item_id(id.clone());
             }
@@ -508,6 +515,7 @@ impl ChatWidget {
         // Keep the last useful summary through tools and later empty items.
         self.status_state.reasoning_item_id = None;
         self.status_state.reasoning_resume_turn_id = None;
+        self.status_state.reasoning_started_at = None;
         self.reasoning_summary_parts.clear();
         self.request_redraw();
     }

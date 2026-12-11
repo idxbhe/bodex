@@ -23,7 +23,6 @@ use crate::terminal_hyperlinks::annotate_web_urls;
 use crate::terminal_hyperlinks::prefix_hyperlink_lines;
 use crate::terminal_hyperlinks::remap_source_wrapped_line;
 use crate::terminal_hyperlinks::visible_lines;
-use crate::tool_output::tool_output_hyperlink_preview;
 use crate::ui_consts::transcript_hint;
 use crate::wrapping::RtOptions;
 use crate::wrapping::adaptive_wrap_line_with_source;
@@ -31,6 +30,7 @@ use codex_ansi_escape::ansi_escape_line;
 use codex_app_server_protocol::CommandExecutionSource as ExecCommandSource;
 use codex_protocol::parse_command::ParsedCommand;
 use codex_shell_command::bash::extract_bash_command;
+use codex_utils_elapsed::format_duration;
 use itertools::Itertools;
 use ratatui::prelude::*;
 use ratatui::style::Modifier;
@@ -42,6 +42,7 @@ use unicode_width::UnicodeWidthStr;
 
 pub(crate) const TOOL_CALL_MAX_LINES: usize = 5;
 const USER_SHELL_TOOL_CALL_MAX_LINES: usize = 50;
+const UNBOUNDED_OUTPUT_LINES: usize = usize::MAX;
 const MAX_INTERACTION_PREVIEW_CHARS: usize = 80;
 
 pub(crate) struct OutputLinesParams {
@@ -192,15 +193,19 @@ fn dimmed_output_line(raw: &str) -> Line<'static> {
 }
 
 fn output_preview_lines(output: &CommandOutput, width: usize) -> Vec<HyperlinkLine> {
-    let (total, _) = output.line_counts();
-    tool_output_hyperlink_preview(
-        output.lines().map(|raw| dimmed_output_line(raw.as_ref())),
-        width,
-        total,
-    )
+    let opts = RtOptions::new(width.max(/*other*/ 1));
+    let mut out = Vec::new();
+    for raw in output.transcript_lines() {
+        let line = dimmed_output_line(raw.as_ref());
+        out.extend(adaptive_wrap_hyperlink_lines(&[line.into()], opts.clone()));
+    }
+    out
 }
 
-fn activity_marker(start_time: Option<Instant>, animations_enabled: bool) -> Span<'static> {
+pub(super) fn activity_marker(
+    start_time: Option<Instant>,
+    animations_enabled: bool,
+) -> Span<'static> {
     activity_indicator(
         start_time,
         MotionMode::from_animations_enabled(animations_enabled),
@@ -211,27 +216,13 @@ fn activity_marker(start_time: Option<Instant>, animations_enabled: bool) -> Spa
 
 impl HistoryCell for ExecCell {
     fn append_reasoning(&mut self, cell: Box<dyn HistoryCell>) -> Result<(), Box<dyn HistoryCell>> {
-        if self.is_exploring_cell() {
-            self.group.push_detail(std::sync::Arc::from(cell));
-            Ok(())
-        } else {
-            Err(cell)
-        }
+        // Keep each reasoning block as its own visible step instead of hiding it
+        // inside an exploration group's expanded-only detail store.
+        Err(cell)
     }
 
-    fn activity_disclosure(&self, width: u16) -> Option<ActivityDisclosure> {
-        if self.is_exploring_cell() {
-            return Some(ActivityDisclosure::Generic);
-        }
-        if self.group.calls.iter().any(ExecCall::is_user_shell_command) {
-            // User-shell previews already retain wrapped commands and up to fifty output rows.
-            // Reuse its actual truncation decision instead of comparing differently styled text.
-            return self
-                .command_display(width, "Running")
-                .hidden_details
-                .then_some(ActivityDisclosure::Generic);
-        }
-        self.command_disclosure(width)
+    fn activity_disclosure(&self, _width: u16) -> Option<ActivityDisclosure> {
+        None
     }
 
     fn compact_hyperlink_lines(&self, width: u16) -> Vec<HyperlinkLine> {
@@ -240,7 +231,6 @@ impl HistoryCell for ExecCell {
         }
         if self.is_exploring_cell() {
             let mut lines = self.exploring_display_lines(width);
-            lines.truncate(1 + crate::history_cell::activity_preview::DETAIL_PREVIEW_LINES);
             let nonzero_exits = self
                 .group
                 .calls
@@ -352,6 +342,14 @@ impl HistoryCell for ExecCell {
             .collect()
     }
 
+    fn transcript_animation_tick(&self) -> Option<u64> {
+        self.is_active().then(|| {
+            self.active_start_time()
+                .map(|started| (started.elapsed().as_millis() / 50) as u64)
+                .unwrap_or_default()
+        })
+    }
+
     fn raw_lines(&self) -> Vec<Line<'static>> {
         plain_lines(visible_lines(
             self.detailed_hyperlink_lines(u16::MAX, HistoryRenderMode::Raw),
@@ -376,7 +374,7 @@ impl ExecCell {
                 if self.is_active() {
                     activity_marker(self.active_start_time(), self.animations_enabled())
                 } else {
-                    "•".dim()
+                    "✓".green().bold()
                 },
                 " ".into(),
                 if self.is_active() {
@@ -387,6 +385,24 @@ impl ExecCell {
             ])
             .into(),
         );
+        let group_timer = if self.is_active() {
+            self.active_start_time().map(|started| started.elapsed())
+        } else {
+            Some(
+                self.group
+                    .calls
+                    .iter()
+                    .filter_map(|call| call.duration)
+                    .sum::<std::time::Duration>(),
+            )
+        };
+        if let Some(timer) = group_timer
+            && let Some(header) = out.first_mut()
+        {
+            header
+                .line
+                .push_span(Span::from(format!(" · {}", format_duration(timer))).dim());
+        }
 
         let mut calls = self.group.calls.as_slice();
         let mut out_indented = Vec::new();
@@ -486,7 +502,21 @@ impl ExecCell {
                     );
                 }
                 let line = Line::from(line);
-                let initial_indent = Line::from(vec![title.fg(accent_color()), " ".into()]);
+                let marker = if call.duration.is_some() {
+                    "✓".green().bold()
+                } else {
+                    activity_marker(call.start_time, self.animations_enabled())
+                };
+                let timer = call
+                    .duration
+                    .or_else(|| call.start_time.map(|started| started.elapsed()))
+                    .map(format_duration);
+                let mut indent_spans: Vec<Span<'static>> =
+                    vec![marker, " ".into(), title.fg(accent_color()), " ".into()];
+                if let Some(timer) = timer {
+                    indent_spans.push(Span::from(format!("{timer} ")).dim());
+                }
+                let initial_indent = Line::from(indent_spans);
                 let subsequent_indent = " ".repeat(initial_indent.width()).into();
                 let wrapped = adaptive_wrap_hyperlink_lines(
                     &[line.into()],
@@ -514,9 +544,9 @@ impl ExecCell {
         let success = call
             .duration
             .and_then(|_| call.output.as_ref().map(|o| o.exit_code == 0));
-        let bullet = match success {
-            Some(true) => "•".green().bold(),
-            Some(false) => "•".red().bold(),
+        let component = match success {
+            Some(true) => "✓".green().bold(),
+            Some(false) => "✗".red().bold(),
             None => activity_marker(call.start_time, self.animations_enabled()),
         };
         let is_interaction = call.is_unified_exec_interaction();
@@ -530,11 +560,19 @@ impl ExecCell {
             "Ran"
         };
 
-        let header_line = if is_interaction {
-            Line::from(vec![bullet.clone(), " ".into()])
+        let timer = call
+            .duration
+            .or_else(|| call.start_time.map(|started| started.elapsed()))
+            .map(format_duration);
+        let mut header_spans: Vec<Span<'static>> = if is_interaction {
+            vec![component.clone(), " ".into()]
         } else {
-            Line::from(vec![bullet.clone(), " ".into(), title.bold(), " ".into()])
+            vec![component.clone(), " ".into(), title.bold(), " ".into()]
         };
+        if let Some(timer) = timer {
+            header_spans.push(Span::from(format!("{timer} ")).dim());
+        }
+        let header_line = Line::from(header_spans);
         let header_prefix_width = header_line.width();
         let mut header = HyperlinkLine::from(header_line.clone());
 
@@ -631,7 +669,7 @@ impl ExecCell {
             let raw_output = output_lines(
                 Some(output),
                 OutputLinesParams {
-                    line_limit: USER_SHELL_TOOL_CALL_MAX_LINES,
+                    line_limit: UNBOUNDED_OUTPUT_LINES,
                     only_err: false,
                     include_angle_pipe: false,
                     include_prefix: false,
@@ -666,7 +704,7 @@ impl ExecCell {
                 );
                 let trimmed_output = Self::truncate_lines_middle(
                     &prefixed_output,
-                    USER_SHELL_TOOL_CALL_MAX_LINES,
+                    UNBOUNDED_OUTPUT_LINES,
                     width,
                     raw_output.omitted,
                     Some(Line::from(
@@ -886,7 +924,7 @@ impl ExecDisplayLayout {
 
 const EXEC_DISPLAY_LAYOUT: ExecDisplayLayout = ExecDisplayLayout::new(
     PrefixedBlock::new("  │ ", "  │ "),
-    /*command_continuation_max_lines*/ 2,
+    /*command_continuation_max_lines*/ usize::MAX,
     PrefixedBlock::new("  └ ", "    "),
 );
 

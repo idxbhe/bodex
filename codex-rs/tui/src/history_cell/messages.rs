@@ -11,7 +11,10 @@ use crate::terminal_hyperlinks::lines_with_sources_eq;
 use crate::terminal_hyperlinks::remap_source_wrapped_line;
 use crate::wrapping::url_preserving_wrap_options;
 use crate::wrapping::word_wrap_line_with_source;
+use codex_utils_elapsed::format_duration;
+use ratatui::style::Stylize;
 use std::borrow::Cow;
+use std::time::Duration;
 
 #[derive(Debug)]
 pub(crate) struct UserHistoryCell {
@@ -430,6 +433,7 @@ pub(crate) struct ReasoningSummaryCell {
     transcript_only: bool,
     /// Persisted identity verifies page folds without comparing rendered reasoning text.
     source_item_id: Option<String>,
+    duration: Option<Duration>,
 }
 
 impl ReasoningSummaryCell {
@@ -445,6 +449,10 @@ impl ReasoningSummaryCell {
         self.source_item_id.as_deref()
     }
 
+    pub(crate) fn set_duration(&mut self, duration: Duration) {
+        self.duration = Some(duration);
+    }
+
     pub(crate) fn is_transcript_only(&self) -> bool {
         self.transcript_only
     }
@@ -458,6 +466,7 @@ impl ReasoningSummaryCell {
             cwd: cwd.to_path_buf(),
             transcript_only,
             source_item_id: None,
+            duration: None,
         }
     }
 
@@ -487,9 +496,21 @@ impl ReasoningSummaryCell {
         crate::terminal_hyperlinks::adaptive_wrap_hyperlink_lines(
             &summary_lines,
             RtOptions::new(width as usize)
-                .initial_indent("• ".dim().into())
+                .initial_indent("✓ ".green().bold().into())
                 .subsequent_indent("  ".into()),
         )
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut line)| {
+            if index == 0
+                && let Some(duration) = self.duration
+            {
+                line.line
+                    .push_span(format!(" · {}", format_duration(duration)).dim());
+            }
+            line
+        })
+        .collect()
     }
 }
 
@@ -925,7 +946,7 @@ pub(crate) fn new_reasoning_summary_block(
 ) -> Box<ReasoningSummaryCell> {
     let (header, content) = split_reasoning_summary_parts(&reasoning_parts);
     Box::new(ReasoningSummaryCell::new(
-        header, content, cwd, /*transcript_only*/ true,
+        header, content, cwd, /*transcript_only*/ false,
     ))
 }
 

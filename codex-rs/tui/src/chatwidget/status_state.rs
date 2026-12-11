@@ -115,6 +115,8 @@ pub(super) struct StatusState {
     pub(super) reasoning_item_id: Option<String>,
     /// An in-progress snapshot can omit the start of its next live reasoning update.
     pub(super) reasoning_resume_turn_id: Option<String>,
+    /// Start of the current reasoning block, for its per-step timer.
+    pub(super) reasoning_started_at: Option<std::time::Instant>,
     pub(super) compaction: Option<super::compaction::ActiveCompaction>,
     pub(super) current_status: StatusIndicatorState,
     pub(super) pending_guardian_review_status: PendingGuardianReviewStatus,
@@ -131,6 +133,7 @@ impl Default for StatusState {
         Self {
             reasoning_item_id: None,
             reasoning_resume_turn_id: None,
+            reasoning_started_at: None,
             compaction: None,
             current_status: StatusIndicatorState::working(),
             pending_guardian_review_status: PendingGuardianReviewStatus::default(),
