@@ -23,6 +23,7 @@ use crate::terminal_hyperlinks::annotate_web_urls;
 use crate::terminal_hyperlinks::prefix_hyperlink_lines;
 use crate::terminal_hyperlinks::remap_source_wrapped_line;
 use crate::terminal_hyperlinks::visible_lines;
+use crate::tool_output::tool_output_hyperlink_preview;
 use crate::ui_consts::transcript_hint;
 use crate::wrapping::RtOptions;
 use crate::wrapping::adaptive_wrap_line_with_source;
@@ -42,7 +43,6 @@ use unicode_width::UnicodeWidthStr;
 
 pub(crate) const TOOL_CALL_MAX_LINES: usize = 5;
 const USER_SHELL_TOOL_CALL_MAX_LINES: usize = 50;
-const UNBOUNDED_OUTPUT_LINES: usize = usize::MAX;
 const MAX_INTERACTION_PREVIEW_CHARS: usize = 80;
 
 pub(crate) struct OutputLinesParams {
@@ -193,13 +193,12 @@ fn dimmed_output_line(raw: &str) -> Line<'static> {
 }
 
 fn output_preview_lines(output: &CommandOutput, width: usize) -> Vec<HyperlinkLine> {
-    let opts = RtOptions::new(width.max(/*other*/ 1));
-    let mut out = Vec::new();
-    for raw in output.transcript_lines() {
-        let line = dimmed_output_line(raw.as_ref());
-        out.extend(adaptive_wrap_hyperlink_lines(&[line.into()], opts.clone()));
-    }
-    out
+    let (total, _) = output.line_counts();
+    tool_output_hyperlink_preview(
+        output.lines().map(|raw| dimmed_output_line(raw.as_ref())),
+        width,
+        total,
+    )
 }
 
 pub(super) fn activity_marker(
@@ -221,8 +220,19 @@ impl HistoryCell for ExecCell {
         Err(cell)
     }
 
-    fn activity_disclosure(&self, _width: u16) -> Option<ActivityDisclosure> {
-        None
+    fn activity_disclosure(&self, width: u16) -> Option<ActivityDisclosure> {
+        if self.is_exploring_cell() {
+            return Some(ActivityDisclosure::Generic);
+        }
+        if self.group.calls.iter().any(ExecCall::is_user_shell_command) {
+            // User-shell previews already retain wrapped commands and up to fifty output rows.
+            // Reuse its actual truncation decision instead of comparing differently styled text.
+            return self
+                .command_display(width, "Running")
+                .hidden_details
+                .then_some(ActivityDisclosure::Generic);
+        }
+        self.command_disclosure(width)
     }
 
     fn compact_hyperlink_lines(&self, width: u16) -> Vec<HyperlinkLine> {
@@ -231,6 +241,7 @@ impl HistoryCell for ExecCell {
         }
         if self.is_exploring_cell() {
             let mut lines = self.exploring_display_lines(width);
+            lines.truncate(1 + crate::history_cell::activity_preview::DETAIL_PREVIEW_LINES);
             let nonzero_exits = self
                 .group
                 .calls
@@ -669,7 +680,7 @@ impl ExecCell {
             let raw_output = output_lines(
                 Some(output),
                 OutputLinesParams {
-                    line_limit: UNBOUNDED_OUTPUT_LINES,
+                    line_limit: USER_SHELL_TOOL_CALL_MAX_LINES,
                     only_err: false,
                     include_angle_pipe: false,
                     include_prefix: false,
@@ -704,7 +715,7 @@ impl ExecCell {
                 );
                 let trimmed_output = Self::truncate_lines_middle(
                     &prefixed_output,
-                    UNBOUNDED_OUTPUT_LINES,
+                    USER_SHELL_TOOL_CALL_MAX_LINES,
                     width,
                     raw_output.omitted,
                     Some(Line::from(
@@ -924,7 +935,7 @@ impl ExecDisplayLayout {
 
 const EXEC_DISPLAY_LAYOUT: ExecDisplayLayout = ExecDisplayLayout::new(
     PrefixedBlock::new("  │ ", "  │ "),
-    /*command_continuation_max_lines*/ usize::MAX,
+    /*command_continuation_max_lines*/ 2,
     PrefixedBlock::new("  └ ", "    "),
 );
 

@@ -114,27 +114,24 @@ impl ExecCell {
             prefix.push(Span::from(format!("{timer} ")).dim());
         }
         header.spans.splice(0..0, prefix);
-        let mut lines = vec![clipped_line(header, width)];
-        for line in command_lines {
-            let mut line = line;
-            line.spans.insert(/*index*/ 0, "  │ ".dim());
-            lines.push(clipped_line(line, width));
+        if command_lines.next().is_some() {
+            header.push_span(" …");
         }
+        let mut lines = vec![clipped_line(header, width)];
         if let Some(output) = &call.output {
-            let mut rendered = 0;
-            for raw in output.lines() {
+            let tail: Vec<_> = output.lines().rev().take(DETAIL_PREVIEW_LINES).collect();
+            for (index, raw) in tail.into_iter().rev().enumerate() {
                 let mut line = ansi_escape_line(raw.as_ref());
                 line.spans.insert(
                     /*index*/ 0,
-                    if rendered == 0 { "  └ " } else { "    " }.dim(),
+                    if index == 0 { "  └ " } else { "    " }.dim(),
                 );
                 line.spans.iter_mut().for_each(|span| {
                     span.style = span.style.add_modifier(Modifier::DIM);
                 });
                 lines.push(clipped_line(line, width));
-                rendered += 1;
             }
-            if rendered == 0 && !call.is_unified_exec_interaction() {
+            if lines.len() == 1 && !call.is_unified_exec_interaction() {
                 lines.push(clipped_line(Line::from("  └ (no output)".dim()), width));
             }
         }
