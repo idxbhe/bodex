@@ -30,8 +30,12 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 360
     env:
-      CARGO_HOME: C:/c
-      CARGO_TARGET_DIR: C:/t
+      # The C: drive is small on hosted Windows runners; keep the big
+      # Cargo, target, and sccache directories on D:.
+      CARGO_HOME: D:/c
+      CARGO_TARGET_DIR: D:/t
+      SCCACHE_DIR: D:/s
+      SCCACHE_CACHE_SIZE: "4G"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -42,7 +46,7 @@ jobs:
         shell: pwsh
         run: |
           try {
-            Add-MpPreference -ExclusionPath "C:\c", "C:\t", "$env:GITHUB_WORKSPACE" -ErrorAction Stop
+            Add-MpPreference -ExclusionPath "D:\c", "D:\t", "D:\s", "$env:GITHUB_WORKSPACE" -ErrorAction Stop
           } catch {
             Write-Host "Defender exclusions skipped: $_"
           }
@@ -74,10 +78,10 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: codex-rs -> target
-          # The build writes to C:/t (CARGO_TARGET_DIR), which rust-cache
+          # The build writes to D:/t (CARGO_TARGET_DIR), which rust-cache
           # only picks up as an extra directory.
           cache-targets: "false"
-          cache-directories: C:/t
+          cache-directories: D:/t
           key: fork-release-windows
           cache-on-failure: true
 

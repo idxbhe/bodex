@@ -125,8 +125,12 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 360
     env:
-      CARGO_HOME: C:/c
-      CARGO_TARGET_DIR: C:/t
+      # The C: drive is small on hosted Windows runners; keep the big
+      # Cargo, target, and sccache directories on D:.
+      CARGO_HOME: D:/c
+      CARGO_TARGET_DIR: D:/t
+      SCCACHE_DIR: D:/s
+      SCCACHE_CACHE_SIZE: "4G"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -138,7 +142,7 @@ jobs:
         shell: pwsh
         run: |
           try {
-            Add-MpPreference -ExclusionPath "C:\c", "C:\t", "$env:GITHUB_WORKSPACE" -ErrorAction Stop
+            Add-MpPreference -ExclusionPath "D:\c", "D:\t", "D:\s", "$env:GITHUB_WORKSPACE" -ErrorAction Stop
           } catch {
             Write-Host "Defender exclusions skipped: $_"
           }
@@ -173,7 +177,7 @@ jobs:
           # Restore the cache warmed on main. Tag-scoped caches are only
           # visible to the same tag, so saving here would be wasted.
           cache-targets: "false"
-          cache-directories: C:/t
+          cache-directories: D:/t
           key: fork-release-windows
           save-if: "false"
 
