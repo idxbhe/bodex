@@ -119,8 +119,12 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: codex-rs -> target
+          # Restore the cache warmed on main. Tag-scoped caches are only
+          # visible to the same tag, so saving here would be wasted.
+          cache-targets: "false"
+          cache-directories: C:/t
           key: fork-release-windows
-          cache-on-failure: true
+          save-if: "false"
 
       - name: Build codex package binaries
         working-directory: codex-rs

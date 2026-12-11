@@ -1,0 +1,84 @@
+name: cache-warm
+
+# Warms the GitHub Actions cache on the default branch so tag-triggered
+# releases can restore it. GitHub scopes caches to the ref that created
+# them: a tag can only restore its own cache or the default branch's.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "codex-rs/**"
+      - ".github/workflows/cache-warm.yml"
+      - ".github/actions/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  RUST_MIN_STACK: "33554432"
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
+jobs:
+  warm-windows:
+    name: Warm Windows x86_64 cache
+    runs-on: windows-latest
+    timeout-minutes: 360
+    env:
+      CARGO_HOME: C:/c
+      CARGO_TARGET_DIR: C:/t
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Enable Windows long paths
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true
+          New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force
+
+      - name: Install Rust
+        run: rustup toolchain install 1.99.1 --component rustfmt --component clippy --component rust-src
+        shell: bash
+
+      - name: Configure rusty_v8 artifacts
+        uses: ./.github/actions/setup-rusty-v8
+        with:
+          target: x86_64-pc-windows-msvc
+
+      - name: Configure MSVC environment
+        uses: ./.github/actions/setup-msvc-env
+        with:
+          target: x86_64-pc-windows-msvc
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.6
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: codex-rs -> target
+          # The build writes to C:/t (CARGO_TARGET_DIR), which rust-cache
+          # only picks up as an extra directory.
+          cache-targets: "false"
+          cache-directories: C:/t
+          key: fork-release-windows
+          cache-on-failure: true
+
+      - name: Build codex package binaries
+        working-directory: codex-rs
+        shell: pwsh
+        env:
+          CARGO_BUILD_JOBS: "2"
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: |
+          cargo build -p codex-cli --bin codex --release
+          cargo build -p codex-code-mode-host --bin codex-code-mode-host --release
+          cargo build -p codex-exec-server-cli --bin codex-exec-server --release
+          cargo build -p codex-windows-sandbox --bins --release
