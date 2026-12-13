@@ -1004,12 +1004,12 @@ impl Session {
             token_budget::apply_model_defaults(Arc::make_mut(&mut config), &model_info);
         }
         let configured_config = Arc::clone(&config);
-        if config.auto_reasoning_start_effort == Some(ReasoningEffort::Auto) {
+        if config.auto_reasoning_start_effort == Some(ReasoningEffortConfig::Auto) {
             return Err(CodexErr::InvalidRequest(
                 "auto_reasoning_start_effort must be a concrete effort, not auto".into(),
             ));
         }
-        if config.model_reasoning_effort == Some(ReasoningEffort::Auto) {
+        if config.model_reasoning_effort == Some(ReasoningEffortConfig::Auto) {
             model_info
                 .auto_reasoning_start(config.auto_reasoning_start_effort.as_ref())
                 .map_err(CodexErr::InvalidRequest)?;
@@ -2479,7 +2479,7 @@ impl Session {
                     .step_settings
                     .effort
                     .as_ref()
-                    .is_some_and(|effort| *effort != Some(ReasoningEffort::Auto))
+                    .is_some_and(|effort| *effort != Some(ReasoningEffortConfig::Auto))
             {
                 state.reasoning_settings_generation =
                     state.reasoning_settings_generation.wrapping_add(1);
@@ -2738,7 +2738,7 @@ impl Session {
                 .clone()
                 .or_else(|| model.default_reasoning_level.clone())
                 .and_then(|effort| {
-                    if effort == ReasoningEffort::Auto {
+                    if effort == ReasoningEffortConfig::Auto {
                         model
                             .auto_reasoning_start(config.auto_reasoning_start_effort.as_ref())
                             .ok()
