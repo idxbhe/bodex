@@ -358,7 +358,9 @@ async fn run_remote_compaction_request_v2(
         }
         CompactionRequestTransport::Foreground(client_session, phase) => (client_session, *phase),
     };
-    let settings = if step_context.settings.auto_reasoning.is_some() {
+    let settings = if step_context.settings.auto_reasoning.is_some()
+        || turn_context.initial_settings.auto_reasoning.is_some()
+    {
         &step_context.settings
     } else {
         &turn_context.initial_settings
