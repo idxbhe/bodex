@@ -56,7 +56,7 @@ async fn bedrock_astra_model_and_reasoning_pickers() {
             format!("bedrock_{name}_astra_reasoning"),
             render_bottom_popup(&chat, /*width*/ 100)
         );
-        chat.handle_key_event(KeyEvent::from(KeyCode::Char('5')));
+        chat.handle_key_event(KeyEvent::from(KeyCode::Char('6')));
         let advanced =
             std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
                 AppEvent::OpenAdvancedReasoningPopup { model } => Some(model),

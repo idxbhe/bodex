@@ -77,6 +77,7 @@ pub const SPEED_TIER_FAST: &str = "fast";
 #[derive(Debug, Default, Clone, PartialEq, Eq, TS, Hash)]
 #[ts(type = "string")]
 pub enum ReasoningEffort {
+    Auto,
     None,
     Minimal,
     Low,
@@ -95,6 +96,7 @@ impl ReasoningEffort {
     /// Returns the exact value used on the wire.
     pub fn as_str(&self) -> &str {
         match self {
+            Self::Auto => "auto",
             Self::None => "none",
             Self::Minimal => "minimal",
             Self::Low => "low",
@@ -162,6 +164,7 @@ impl FromStr for ReasoningEffort {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
+            "auto" => Ok(Self::Auto),
             "none" => Ok(Self::None),
             "minimal" => Ok(Self::Minimal),
             "low" => Ok(Self::Low),

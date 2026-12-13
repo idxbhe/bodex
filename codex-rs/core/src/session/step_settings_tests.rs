@@ -348,6 +348,168 @@ fn configured_settings() -> StepSettings {
     }
 }
 
+#[test]
+fn auto_without_capabilities_omits_effort_and_preserves_catalog_defaults() {
+    let mut selected = configured_settings();
+    selected.collaboration_mode.settings.reasoning_effort = Some(ReasoningEffort::Auto);
+    let mut model = model_info_from_slug("gpt-5.5");
+    model.supported_reasoning_levels.clear();
+    model.default_reasoning_level = Some(ReasoningEffort::Medium);
+    let model = Arc::new(codex_protocol::openai_models::CatalogModel {
+        model: Arc::new(model),
+        origin: codex_protocol::openai_models::ModelOrigin::Provider,
+    });
+    let settings =
+        ResolvedStepSettings::new(Arc::new(selected), Arc::clone(&model), &Features::default());
+    assert_eq!(settings.effective_reasoning_effort(), None);
+    assert_eq!(settings.model_info.default_reasoning_level, None);
+    assert_eq!(model.default_reasoning_level, Some(ReasoningEffort::Medium));
+    assert!(settings.auto_reasoning_instructions().is_none());
+    assert!(settings.with_auto_effort(ReasoningEffort::High).is_err());
+}
+
+#[test]
+fn auto_effort_changes_preserve_selection_and_reset_with_new_settings() {
+    let mut selected = configured_settings();
+    selected.collaboration_mode.settings.reasoning_effort = Some(ReasoningEffort::Auto);
+    let mut model = model_info_from_slug("gpt-5.5");
+    model.supported_reasoning_levels = [ReasoningEffort::Low, ReasoningEffort::High]
+        .into_iter()
+        .map(
+            |effort| codex_protocol::openai_models::ReasoningEffortPreset {
+                description: effort.to_string(),
+                effort,
+            },
+        )
+        .collect();
+    let selected = Arc::new(selected);
+    let model = Arc::new(codex_protocol::openai_models::CatalogModel {
+        model: Arc::new(model),
+        origin: codex_protocol::openai_models::ModelOrigin::Provider,
+    });
+    let mut settings = ResolvedStepSettings::new(
+        Arc::clone(&selected),
+        Arc::clone(&model),
+        &Features::default(),
+    );
+    settings
+        .initialize_auto_reasoning(Some(&ReasoningEffort::Low))
+        .unwrap();
+    let changed = settings.with_auto_effort(ReasoningEffort::High).unwrap();
+    settings
+        .propose_auto_effort(ReasoningEffort::High, "resume pending".into())
+        .unwrap();
+    let checkpoint = settings.auto_reasoning_checkpoint().unwrap();
+    let mut recovered = ResolvedStepSettings::new(
+        Arc::clone(&selected),
+        Arc::clone(&model),
+        &Features::default(),
+    );
+    recovered
+        .initialize_auto_reasoning(Some(&ReasoningEffort::Low))
+        .unwrap();
+    recovered.restore_auto_reasoning(&checkpoint);
+    assert_eq!(
+        recovered.effective_reasoning_effort(),
+        Some(ReasoningEffort::Low)
+    );
+    let recovered = recovered.settle_auto_effort().unwrap();
+    assert_eq!(
+        recovered.effective_reasoning_effort(),
+        Some(ReasoningEffort::High)
+    );
+    assert_eq!(recovered.auto_reasoning.as_ref().unwrap().changes, 1);
+    settings
+        .propose_auto_effort(ReasoningEffort::High, "analysis".into())
+        .unwrap();
+    settings
+        .propose_auto_effort(ReasoningEffort::High, "analysis".into())
+        .unwrap();
+    assert_eq!(
+        settings.effective_reasoning_effort(),
+        Some(ReasoningEffort::Low)
+    );
+    assert!(
+        settings
+            .propose_auto_effort(ReasoningEffort::Low, "routine".into())
+            .is_err()
+    );
+    let conflict_checkpoint = settings.auto_reasoning_checkpoint().unwrap();
+    let mut conflict_recovery = ResolvedStepSettings::new(
+        Arc::clone(&selected),
+        Arc::clone(&model),
+        &Features::default(),
+    );
+    conflict_recovery
+        .initialize_auto_reasoning(Some(&ReasoningEffort::Low))
+        .unwrap();
+    conflict_recovery.restore_auto_reasoning(&conflict_checkpoint);
+    assert_eq!(
+        conflict_recovery
+            .settle_auto_effort()
+            .unwrap()
+            .effective_reasoning_effort(),
+        Some(ReasoningEffort::Low)
+    );
+    assert_eq!(
+        settings
+            .settle_auto_effort()
+            .unwrap()
+            .effective_reasoning_effort(),
+        Some(ReasoningEffort::Low)
+    );
+    settings
+        .propose_auto_effort(ReasoningEffort::High, "analysis".into())
+        .unwrap();
+    assert_eq!(
+        settings
+            .settle_auto_effort()
+            .unwrap()
+            .effective_reasoning_effort(),
+        Some(ReasoningEffort::High)
+    );
+    assert_eq!(
+        settings.effective_reasoning_effort(),
+        Some(ReasoningEffort::Low)
+    );
+    assert_eq!(
+        changed.effective_reasoning_effort(),
+        Some(ReasoningEffort::High)
+    );
+    assert_eq!(
+        changed.selected_collaboration_mode().reasoning_effort(),
+        Some(ReasoningEffort::Auto)
+    );
+    assert_eq!(changed.auto_reasoning.as_ref().unwrap().changes, 1);
+    let same = changed.with_auto_effort(ReasoningEffort::High).unwrap();
+    assert_eq!(same.auto_reasoning.as_ref().unwrap().changes, 1);
+    assert!(same.with_auto_effort(ReasoningEffort::Max).is_err());
+    assert!(
+        same.with_effort(&ReasoningEffort::Low)
+            .auto_reasoning
+            .is_none()
+    );
+    let mut fresh = ResolvedStepSettings::new(selected, model, &Features::default());
+    fresh
+        .initialize_auto_reasoning(Some(&ReasoningEffort::Low))
+        .unwrap();
+    assert_eq!(
+        fresh.effective_reasoning_effort(),
+        Some(ReasoningEffort::Low)
+    );
+    assert_eq!(fresh.auto_reasoning.as_ref().unwrap().changes, 0);
+    let mut bounded = same;
+    for index in 1..8 {
+        let effort = if index % 2 == 1 {
+            ReasoningEffort::Low
+        } else {
+            ReasoningEffort::High
+        };
+        bounded = bounded.with_auto_effort(effort).unwrap();
+    }
+    assert!(bounded.with_auto_effort(ReasoningEffort::High).is_err());
+}
+
 fn step_settings_constraints(requirements: &ConfigRequirements) -> StepSettingsConstraints<'_> {
     StepSettingsConstraints {
         requirements,

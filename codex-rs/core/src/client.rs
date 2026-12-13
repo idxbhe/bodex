@@ -1138,7 +1138,13 @@ impl ModelClient {
             model: model_info.slug.clone(),
             raw_memories,
             reasoning: effort
-                .map(|effort| model_info.resolve_reasoning_effort(effort))
+                .and_then(|effort| {
+                    if effort == ReasoningEffortConfig::Auto {
+                        model_info.auto_reasoning_start(None).ok().flatten()
+                    } else {
+                        Some(model_info.resolve_reasoning_effort(effort))
+                    }
+                })
                 .map(|effort| Reasoning {
                     effort: Some(effort),
                     summary: None,
@@ -1245,7 +1251,13 @@ impl ModelClient {
         Reasoning {
             effort: effort
                 .or_else(|| model_info.default_reasoning_level.clone())
-                .map(|effort| model_info.resolve_reasoning_effort(effort)),
+                .and_then(|effort| {
+                    if effort == ReasoningEffortConfig::Auto {
+                        model_info.auto_reasoning_start(None).ok().flatten()
+                    } else {
+                        Some(model_info.resolve_reasoning_effort(effort))
+                    }
+                }),
             summary: (self.state.provider.capabilities().reasoning_summaries
                 && model_info.supports_reasoning_summary_parameter
                 && summary != ReasoningSummaryConfig::None)

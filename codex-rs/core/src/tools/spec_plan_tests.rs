@@ -257,6 +257,51 @@ async fn probe(configure_turn: impl FnOnce(&mut TurnContext)) -> ToolPlanProbe {
     probe_with(configure_turn, ToolPlanInputs::default()).await
 }
 
+#[tokio::test]
+async fn auto_reasoning_tool_is_available_directly_and_in_code_mode() {
+    use codex_protocol::openai_models::ReasoningEffort;
+    for code_mode in [false, true] {
+        let plan = probe(|turn| {
+            set_feature(turn, Feature::CodeMode, code_mode);
+            set_feature(turn, Feature::CodeModeOnly, code_mode);
+            update_turn_settings_for_test(turn, |settings| {
+                let mut selected = settings.selected().clone();
+                selected.collaboration_mode.settings.reasoning_effort = Some(ReasoningEffort::Auto);
+                *settings = crate::session::step_settings::ResolvedStepSettings::new(
+                    Arc::new(selected),
+                    Arc::clone(&settings.model_info),
+                    &Default::default(),
+                );
+            });
+        })
+        .await;
+        plan.assert_visible_contains(&["set_reasoning_effort"]);
+        assert!(
+            serde_json::to_string(plan.visible_spec("set_reasoning_effort"))
+                .unwrap()
+                .contains("effort")
+        );
+    }
+    probe(|_| {})
+        .await
+        .assert_registered_lacks(&["set_reasoning_effort"]);
+    probe(|turn| {
+        update_turn_settings_for_test(turn, |settings| {
+            let mut selected = settings.selected().clone();
+            selected.collaboration_mode.settings.reasoning_effort = Some(ReasoningEffort::Auto);
+            let mut model = (*settings.model_info).clone();
+            model.supported_reasoning_levels.clear();
+            *settings = crate::session::step_settings::ResolvedStepSettings::new(
+                Arc::new(selected),
+                Arc::new(model),
+                &Default::default(),
+            );
+        });
+    })
+    .await
+    .assert_registered_lacks(&["set_reasoning_effort"]);
+}
+
 fn set_feature(turn: &mut TurnContext, feature: Feature, enabled: bool) {
     let mut config = (*turn.config).clone();
     if enabled {

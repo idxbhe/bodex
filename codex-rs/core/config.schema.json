@@ -811,6 +811,9 @@
         "approvals_reviewer": {
           "$ref": "#/definitions/ApprovalsReviewer"
         },
+        "auto_reasoning_start_effort": {
+          "$ref": "#/definitions/ReasoningEffort"
+        },
         "chatgpt_base_url": {
           "type": "string"
         },
@@ -8313,6 +8316,9 @@
       ],
       "default": null,
       "description": "Machine-local realtime audio device preferences used by realtime voice."
+    },
+    "auto_reasoning_start_effort": {
+      "$ref": "#/definitions/ReasoningEffort"
     },
     "auto_review": {
       "allOf": [

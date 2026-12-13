@@ -250,6 +250,12 @@ fn persisted_item_completed_event<'a>(
     event: &ItemCompletedEvent,
     history_mode: ThreadHistoryMode,
 ) -> Option<Cow<'a, EventMsg>> {
+    if matches!(&event.item, TurnItem::DynamicToolCall(call)
+        if call.namespace.as_deref() == Some("codex_auto_reasoning")
+            && call.tool == "set_reasoning_effort")
+    {
+        return Some(Cow::Borrowed(ev));
+    }
     match history_mode {
         ThreadHistoryMode::Legacy => {
             // Legacy rollouts keep only items with no lossless raw ResponseItem or legacy

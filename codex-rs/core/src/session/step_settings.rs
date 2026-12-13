@@ -51,6 +51,7 @@ pub(crate) struct StepSettings {
 /// snapshot does not change steps or actions that have already captured it.
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedStepSettings {
+    pub(crate) auto_reasoning: Option<AutoReasoningState>,
     /// Inputs for later sparse patches. Unset defaults and unsupported requested
     /// tiers must not be reconstructed from the effective values below.
     selected: Arc<StepSettings>,
@@ -64,7 +65,81 @@ pub(crate) struct ResolvedStepSettings {
     pub(crate) mcp_approvals_reviewer_override: Option<ApprovalsReviewer>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct AutoReasoningState {
+    pending: Arc<std::sync::Mutex<AutoReasoningPending>>,
+    pub(crate) settings_generation: u64,
+    pub(crate) starting_effort: Option<ReasoningEffort>,
+    pub(crate) active_effort: Option<ReasoningEffort>,
+    pub(crate) changes: usize,
+    pub(crate) reason: Option<String>,
+}
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+enum AutoReasoningPending {
+    #[default]
+    Empty,
+    Selected(ReasoningEffort, String),
+    Conflict,
+}
+
 impl ResolvedStepSettings {
+    pub(crate) fn auto_reasoning_checkpoint(&self) -> Option<serde_json::Value> {
+        let auto = self.auto_reasoning.as_ref()?;
+        let pending = auto.pending.lock().ok()?;
+        Some(serde_json::json!({
+            "mode": "auto",
+            "model": self.model_info.slug,
+            "starting_effort": auto.starting_effort,
+            "effort": auto.active_effort,
+            "changes": auto.changes,
+            "reason": auto.reason,
+            "pending_selection": &*pending,
+            "effective_from": "next_request",
+        }))
+    }
+
+    pub(crate) fn restore_auto_reasoning(&mut self, saved: &serde_json::Value) {
+        let Some(auto) = &mut self.auto_reasoning else {
+            return;
+        };
+        if saved["model"].as_str() != Some(self.model_info.slug.as_str())
+            || serde_json::to_value(&auto.starting_effort).ok().as_ref()
+                != saved.get("starting_effort")
+        {
+            return;
+        }
+        let Some(active) = saved
+            .get("effort")
+            .cloned()
+            .and_then(|value| serde_json::from_value::<Option<ReasoningEffort>>(value).ok())
+        else {
+            return;
+        };
+        if self.model_info.auto_reasoning_start(active.as_ref()).ok() != Some(active.clone()) {
+            return;
+        }
+        auto.active_effort = active;
+        auto.changes = saved["changes"].as_u64().unwrap_or(0).min(8) as usize;
+        auto.reason = saved["reason"].as_str().map(str::to_string);
+        if let Some(pending) = saved
+            .get("pending_selection")
+            .cloned()
+            .and_then(|value| serde_json::from_value::<AutoReasoningPending>(value).ok())
+        {
+            let valid = match &pending {
+                AutoReasoningPending::Selected(effort, _) => {
+                    self.model_info.auto_reasoning_start(Some(effort)).is_ok()
+                        && (auto.active_effort.as_ref() == Some(effort) || auto.changes < 8)
+                }
+                _ => true,
+            };
+            if valid {
+                auto.pending = Arc::new(std::sync::Mutex::new(pending));
+            }
+        }
+    }
+
     pub(crate) fn spawn_service_tier_override(&self) -> Option<&SpawnServiceTierOverride> {
         self.selected.spawn_service_tier_override.as_ref()
     }
@@ -74,17 +149,35 @@ impl ResolvedStepSettings {
     }
 
     /// Derives request values from selected settings and pinned metadata.
-    pub(super) fn new(
+    pub(crate) fn new(
         selected: Arc<StepSettings>,
-        model_info: Arc<CatalogModel>,
+        mut model_info: Arc<CatalogModel>,
         features: &Features,
     ) -> Self {
+        if selected.collaboration_mode.settings.reasoning_effort == Some(ReasoningEffort::Auto)
+            && model_info.auto_reasoning_levels().next().is_none()
+        {
+            Arc::make_mut(&mut Arc::make_mut(&mut model_info).model).default_reasoning_level = None;
+        }
         let reasoning_summary = selected
             .reasoning_summary
             .unwrap_or(model_info.default_reasoning_summary);
         let service_tier =
             super::get_service_tier(selected.service_tier.clone(), features, &model_info);
         Self {
+            auto_reasoning: (selected.collaboration_mode.settings.reasoning_effort
+                == Some(ReasoningEffort::Auto))
+            .then(|| {
+                let effort = model_info.auto_reasoning_start(None).ok().flatten();
+                AutoReasoningState {
+                    pending: Arc::default(),
+                    settings_generation: 0,
+                    starting_effort: effort.clone(),
+                    active_effort: effort,
+                    changes: 0,
+                    reason: None,
+                }
+            }),
             selected,
             model_info,
             reasoning_summary,
@@ -94,6 +187,9 @@ impl ResolvedStepSettings {
     }
 
     pub(crate) fn reasoning_effort(&self) -> Option<&ReasoningEffort> {
+        if let Some(auto) = &self.auto_reasoning {
+            return auto.active_effort.as_ref();
+        }
         self.selected
             .collaboration_mode
             .settings
@@ -101,15 +197,145 @@ impl ResolvedStepSettings {
             .as_ref()
     }
 
+    pub(crate) fn same_auto_request(&self, other: &Self) -> bool {
+        self.model_info.slug == other.model_info.slug
+            && self
+                .auto_reasoning
+                .as_ref()
+                .zip(other.auto_reasoning.as_ref())
+                .is_some_and(|(left, right)| Arc::ptr_eq(&left.pending, &right.pending))
+    }
+
     pub(crate) fn effective_reasoning_effort(&self) -> Option<ReasoningEffort> {
+        if let Some(auto) = &self.auto_reasoning {
+            return auto.active_effort.clone();
+        }
         self.reasoning_effort()
             .or(self.model_info.default_reasoning_level.as_ref())
             .cloned()
     }
 
+    pub(crate) fn initialize_auto_reasoning(
+        &mut self,
+        starting_effort: Option<&ReasoningEffort>,
+    ) -> Result<(), String> {
+        if let Some(auto) = &mut self.auto_reasoning {
+            let effort = match self.model_info.auto_reasoning_start(starting_effort) {
+                Ok(effort) => effort,
+                Err(error) => {
+                    auto.active_effort = starting_effort.cloned();
+                    return Err(error);
+                }
+            };
+            auto.starting_effort = effort.clone();
+            auto.active_effort = effort;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_auto_reasoning(&self) -> Result<(), String> {
+        if let Some(auto) = &self.auto_reasoning
+            && let Some(effort) = &auto.active_effort
+        {
+            self.model_info.auto_reasoning_start(Some(effort))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn with_auto_effort(&self, effort: ReasoningEffort) -> Result<Self, String> {
+        let mut next = self.clone();
+        let auto = next
+            .auto_reasoning
+            .as_mut()
+            .ok_or("Auto reasoning is not active.")?;
+        self.model_info.auto_reasoning_start(Some(&effort))?;
+        auto.pending = Arc::default();
+        if auto.active_effort.as_ref() != Some(&effort) {
+            if auto.changes >= 8 {
+                return Err("Auto reasoning has reached its limit of 8 changes for this turn. Continue with the current effort.".into());
+            }
+            auto.active_effort = Some(effort);
+            auto.changes += 1;
+        }
+        Ok(next)
+    }
+
+    pub(crate) fn propose_auto_effort(
+        &self,
+        effort: ReasoningEffort,
+        reason: String,
+    ) -> Result<(), String> {
+        self.with_auto_effort(effort.clone())?;
+        let auto = self
+            .auto_reasoning
+            .as_ref()
+            .ok_or("Auto reasoning is not active.")?;
+        let mut pending = auto
+            .pending
+            .lock()
+            .map_err(|_| "Auto reasoning state unavailable.")?;
+        match &*pending {
+            AutoReasoningPending::Empty => {
+                *pending = AutoReasoningPending::Selected(effort, reason)
+            }
+            AutoReasoningPending::Selected(previous, _) if previous == &effort => {}
+            _ => {
+                *pending = AutoReasoningPending::Conflict;
+                return Err("Conflicting reasoning choices in one request; all pending changes were discarded. Choose a single effort in the next request.".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn settle_auto_effort(&self) -> Result<Self, String> {
+        let Some(auto) = &self.auto_reasoning else {
+            return Ok(self.clone());
+        };
+        let mut pending = auto
+            .pending
+            .lock()
+            .map_err(|_| "Auto reasoning state unavailable.")?;
+        let next = match &*pending {
+            AutoReasoningPending::Selected(effort, reason) => {
+                let mut next = self.with_auto_effort(effort.clone())?;
+                if let Some(auto) = &mut next.auto_reasoning {
+                    auto.reason = Some(reason.clone());
+                }
+                next
+            }
+            _ => {
+                let mut next = self.clone();
+                if let Some(auto) = &mut next.auto_reasoning {
+                    auto.pending = Arc::default();
+                }
+                next
+            }
+        };
+        *pending = AutoReasoningPending::Empty;
+        Ok(next)
+    }
+
+    pub(crate) fn auto_reasoning_instructions(&self) -> Option<String> {
+        let auto = self.auto_reasoning.as_ref()?;
+        let current = auto.active_effort.as_ref()?;
+        let levels = self
+            .model_info
+            .auto_reasoning_levels()
+            .map(|preset| format!("{}: {}", preset.effort, preset.description))
+            .collect::<Vec<_>>()
+            .join("; ");
+        Some(format!(
+            "\n\nAuto reasoning is enabled by the user. Starting effort: {}. Current effort: {current}. Available efforts: {levels}. Use set_reasoning_effort to adjust reasoning for the next model request without asking the user. Reassess when new complexity or uncertainty appears: increase effort for deeper analysis and decrease for routine work when appropriate. Changes cannot affect the response already being generated. Do substantive work between changes; do not call the tool on every step. At most 8 changes are allowed per turn. Give a brief operational reason, not private reasoning. Do not infer the order of custom efforts from their names or catalog order. A new user turn resets to the configured starting effort.",
+            auto.starting_effort
+                .as_ref()
+                .map_or("provider default", ReasoningEffort::as_str)
+        ))
+    }
+
     /// Effort alone changes no derived settings or pinned model metadata.
     pub(super) fn with_effort(&self, effort: &ReasoningEffort) -> Self {
         let mut next = self.clone();
+        next.auto_reasoning = None;
         let selected = Arc::make_mut(&mut next.selected);
         selected.collaboration_mode.settings.reasoning_effort = Some(effort.clone());
         next
@@ -139,7 +365,7 @@ impl ResolvedStepSettings {
     }
 
     /// Retained inputs for constructing a snapshot against different model metadata.
-    pub(super) fn selected(&self) -> &StepSettings {
+    pub(crate) fn selected(&self) -> &StepSettings {
         &self.selected
     }
 
@@ -173,6 +399,12 @@ impl ResolvedStepSettings {
                 Arc::new(selected.resolve_model_info(models_manager, overrides).await)
             };
         let mut next = Self::new(Arc::new(selected), model_info, features);
+        if update.effort.is_none()
+            && update.collaboration_mode.is_none()
+            && next.model_info.slug == self.model_info.slug
+        {
+            next.auto_reasoning = self.auto_reasoning.clone();
+        }
         next.mcp_approvals_reviewer_override = update
             .approvals_reviewer
             .or(self.mcp_approvals_reviewer_override);

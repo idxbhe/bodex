@@ -465,6 +465,9 @@ enum TurnContextBuildMode {
 }
 
 impl TurnContext {
+    pub(crate) fn next_settings(&self) -> Arc<ResolvedStepSettings> {
+        self.next_step_settings.load_full()
+    }
     pub(crate) fn park_initial_input(&self, input: Vec<TurnInput>) {
         let previous = self.extension_data.insert(PendingInitialInput(input));
         debug_assert!(previous.is_none());
@@ -931,7 +934,9 @@ impl TurnContext {
             .iter()
             .map(|preset| preset.effort.clone())
             .collect::<Vec<_>>();
-        let reasoning_effort = if let Some(current_reasoning_effort) = self.reasoning_effort() {
+        let reasoning_effort = if self.next_settings().auto_reasoning.is_some() {
+            Some(ReasoningEffortConfig::Auto)
+        } else if let Some(current_reasoning_effort) = self.reasoning_effort() {
             if supported_reasoning_levels.contains(current_reasoning_effort) {
                 Some(current_reasoning_effort.clone())
             } else {
@@ -961,11 +966,28 @@ impl TurnContext {
             Some(reasoning_effort),
             /*developer_instructions*/ None,
         );
-        let step_settings = Arc::new(ResolvedStepSettings::new(
-            Arc::new(selected),
-            model_info,
-            &config.features,
-        ));
+        let mut resolved =
+            ResolvedStepSettings::new(Arc::new(selected), model_info, &config.features);
+        let starting_valid = resolved
+            .initialize_auto_reasoning(config.auto_reasoning_start_effort.as_ref())
+            .is_ok();
+        if let Some(auto) = &mut resolved.auto_reasoning {
+            if let Some(previous) = self.next_settings().auto_reasoning.as_ref() {
+                auto.settings_generation = previous.settings_generation;
+                auto.changes = previous.changes;
+                if starting_valid
+                    && resolved
+                        .model_info
+                        .auto_reasoning_start(previous.active_effort.as_ref())
+                        .ok()
+                        == Some(previous.active_effort.clone())
+                {
+                    auto.active_effort = previous.active_effort.clone();
+                    auto.reason = previous.reason.clone();
+                }
+            }
+        }
+        let step_settings = Arc::new(resolved);
         config.service_tier = step_settings.service_tier.clone();
         let session_telemetry = step_settings.telemetry(&self.session_telemetry);
 
@@ -1367,6 +1389,28 @@ impl Session {
         if let Some(service_tier) = service_tier_for_turn {
             Arc::make_mut(&mut configuration.step_settings).service_tier = Some(service_tier);
         }
+        if configuration
+            .step_settings
+            .collaboration_mode
+            .reasoning_effort()
+            == Some(ReasoningEffortConfig::Auto)
+        {
+            let model = configuration
+                .step_settings
+                .resolve_model_info(
+                    self.services.models_manager.as_ref(),
+                    &configuration.model_info_overrides,
+                )
+                .await;
+            model
+                .auto_reasoning_start(
+                    configuration
+                        .original_config_do_not_use
+                        .auto_reasoning_start_effort
+                        .as_ref(),
+                )
+                .map_err(CodexErr::InvalidRequest)?;
+        }
         let turn_environments = self.activate_turn_environments(&configuration).await;
         let turn_context = self
             .new_turn_from_configuration(sub_id, configuration, turn_environments, options)
@@ -1533,11 +1577,32 @@ impl Session {
                 snapshot: Arc::new(snapshot),
             })
         };
-        let step_settings = Arc::new(ResolvedStepSettings::new(
+        let mut step_settings = ResolvedStepSettings::new(
             Arc::clone(&session_configuration.step_settings),
             Arc::new(model_info),
             &self.features,
-        ));
+        );
+        if let Err(message) = step_settings
+            .initialize_auto_reasoning(per_turn_config.auto_reasoning_start_effort.as_ref())
+        {
+            self.send_event_raw(Event {
+                id: sub_id.clone(),
+                msg: EventMsg::Error(ErrorEvent {
+                    misalignment: None,
+                    message,
+                    codex_error_info: Some(CodexErrorInfo::BadRequest),
+                }),
+            })
+            .await;
+        }
+        if let Some(auto) = &mut step_settings.auto_reasoning {
+            let mut state = self.state.lock().await;
+            auto.settings_generation = state.reasoning_settings_generation;
+            if let Some(saved) = state.recovered_auto_reasoning.remove(&sub_id) {
+                step_settings.restore_auto_reasoning(&saved);
+            }
+        }
+        let step_settings = Arc::new(step_settings);
         let mut turn_context: TurnContext = Self::make_turn_context(
             self.thread_id(),
             self.session_id(),

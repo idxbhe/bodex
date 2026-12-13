@@ -74,6 +74,10 @@ impl ReasoningEffortPin {
 
 /// Persistent, session-scoped state previously stored directly on `Session`.
 pub(crate) struct SessionState {
+    pub(crate) auto_reasoning_checkpoint_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) reasoning_settings_generation: u64,
+    pub(crate) recovered_auto_reasoning: std::collections::HashMap<String, serde_json::Value>,
+    pub(crate) auto_reasoning_checkpoints: std::collections::HashMap<String, serde_json::Value>,
     pub(crate) session_configuration: SessionConfiguration,
     /// Config identities reachable from the current one through Guardian-only publications.
     /// A mismatch with the last entry means another kind of update replaced the config.
@@ -154,6 +158,10 @@ impl SessionState {
         history: ContextManager,
     ) -> Self {
         Self {
+            auto_reasoning_checkpoint_lock: Arc::default(),
+            reasoning_settings_generation: 0,
+            recovered_auto_reasoning: Default::default(),
+            auto_reasoning_checkpoints: Default::default(),
             active_disabled_plugin_ids: Vec::new(),
             persisted_dynamic_tools: Arc::clone(&session_configuration.dynamic_tools),
             session_configuration,

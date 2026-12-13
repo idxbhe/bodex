@@ -57,7 +57,13 @@ pub(in crate::agent) async fn effective_spawn_config(
     config.reasoning_effort = config
         .reasoning_effort
         .or_else(|| model_info.default_reasoning_level.clone())
-        .map(|effort| model_info.resolve_reasoning_effort(effort));
+        .and_then(|effort| {
+            if effort == codex_protocol::openai_models::ReasoningEffort::Auto {
+                model_info.auto_reasoning_start(None).ok().flatten()
+            } else {
+                Some(model_info.resolve_reasoning_effort(effort))
+            }
+        });
     Ok(config)
 }
 

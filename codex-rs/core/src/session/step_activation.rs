@@ -30,6 +30,7 @@ use codex_protocol::protocol::TurnSettingsUpdateOutcome;
 use std::sync::Arc;
 use tokio::sync::Notify;
 
+mod auto_reasoning;
 mod confirmed;
 pub(crate) use confirmed::ProposedSettings;
 pub(crate) use confirmed::SettingsOutcome;
@@ -485,7 +486,7 @@ impl Session {
                 environments,
             ),
         };
-        let settings = current
+        let mut settings = current
             .apply_update(
                 update,
                 &constraints,
@@ -495,6 +496,15 @@ impl Session {
             )
             .await
             .map_err(|error| error.to_string())?;
+        if update.effort.is_some() || update.model.is_some() || update.collaboration_mode.is_some()
+        {
+            settings.initialize_auto_reasoning(
+                turn_context.config.auto_reasoning_start_effort.as_ref(),
+            )?;
+            if let Some(auto) = &mut settings.auto_reasoning {
+                auto.settings_generation = self.state.lock().await.reasoning_settings_generation;
+            }
+        }
         // Changes to the selected model or reviewer must also satisfy the
         // policy that continues to apply to this turn's MCP actions.
         if update.approvals_reviewer.is_some() || update.model.is_some() {

@@ -31,6 +31,31 @@ fn image_item(image: GeneratedImageRef) -> ImageGenerationItem {
 }
 
 #[test]
+fn auto_reasoning_checkpoint_survives_both_history_modes() {
+    let event = EventMsg::ItemCompleted(ItemCompletedEvent {
+        content_token_count: None,
+        thread_id: ThreadId::new(),
+        turn_id: "auto-turn".into(),
+        started_at_ms: None,
+        completed_at_ms: 1,
+        item: TurnItem::DynamicToolCall(codex_protocol::items::DynamicToolCallItem {
+            id: "auto-checkpoint".into(),
+            namespace: Some("codex_auto_reasoning".into()),
+            tool: "set_reasoning_effort".into(),
+            arguments: json!({"mode":"auto", "effort":"high"}),
+            status: codex_protocol::items::DynamicToolCallStatus::Completed,
+            content_items: Some(Vec::new()),
+            success: Some(true),
+            error: None,
+            duration: None,
+        }),
+    });
+    for mode in [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated] {
+        assert_eq!(persisted_event_msg(&event, mode).unwrap().as_ref(), &event);
+    }
+}
+
+#[test]
 fn paginated_image_generation_preserves_file_reference() {
     let event = EventMsg::ItemCompleted(ItemCompletedEvent {
         content_token_count: None,

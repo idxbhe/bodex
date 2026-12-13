@@ -52,12 +52,250 @@ fn override_builder() -> TestCodexBuilder {
         })
 }
 
+#[test_case(false, false; "request parameter")]
+#[test_case(true, false; "native configuration updates")]
+#[test_case(false, true; "custom request parameter")]
+#[test_case(true, true; "custom native configuration updates")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_reasoning_changes_next_request_and_resets_next_turn(
+    native: bool,
+    custom: bool,
+) -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let target_effort = if custom {
+        ReasoningEffort::Custom("provider-deep".into())
+    } else {
+        ReasoningEffort::High
+    };
+    let arguments = serde_json::json!({
+        "effort": target_effort,
+        "reason": "Cross-module analysis",
+    })
+    .to_string();
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(vec![
+                responses::ev_response_created("auto-first"),
+                responses::ev_function_call("auto-change", "set_reasoning_effort", &arguments),
+                responses::ev_completed("auto-first"),
+            ]),
+            responses::sse(vec![responses::ev_completed("auto-followup")]),
+            responses::sse(vec![responses::ev_completed("auto-new-turn")]),
+        ],
+    )
+    .await;
+    let catalog_effort = target_effort.clone();
+    let test = test_codex()
+        .with_model("gpt-5.4")
+        .with_model_info_override("gpt-5.4", move |model| {
+            model.use_responses_lite = true;
+            model.supports_reasoning_effort_updates = native;
+            model.supported_reasoning_levels = [ReasoningEffort::Low, catalog_effort.clone()]
+                .into_iter()
+                .map(|effort| ReasoningEffortPreset {
+                    description: effort.to_string(),
+                    effort,
+                })
+                .collect();
+        })
+        .with_config(move |config| {
+            config
+                .features
+                .set_enabled(Feature::ReasoningEffortOverride, native)
+                .expect("test should permit reasoning feature override");
+            config.model_reasoning_effort = Some(ReasoningEffort::Auto);
+            config.auto_reasoning_start_effort = Some(ReasoningEffort::Low);
+            config.model_provider.supports_websockets = false;
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    test.submit_text_turn("Investigate the issue").await?;
+    test.submit_text_turn("Another task").await?;
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0].body_json()["reasoning"]["effort"], "low");
+    if native {
+        assert_eq!(
+            effort_updates(&requests[1]).last(),
+            Some(&effort_update(target_effort.clone()))
+        );
+        assert_eq!(
+            effort_updates(&requests[2]).last(),
+            Some(&effort_update(ReasoningEffort::Low))
+        );
+    } else {
+        assert_eq!(
+            requests[1].body_json()["reasoning"]["effort"],
+            target_effort.as_str()
+        );
+        assert_eq!(requests[2].body_json()["reasoning"]["effort"], "low");
+        assert!(
+            requests
+                .iter()
+                .all(|request| effort_updates(request).is_empty())
+        );
+    }
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.body_json()["reasoning"]["effort"] != "auto")
+    );
+    assert_eq!(
+        test.codex.thread_settings_snapshot().await.reasoning_effort,
+        Some(ReasoningEffort::Auto)
+    );
+    Ok(())
+}
+
 fn effort_updates(request: &ResponsesRequest) -> Vec<Value> {
     request
         .input()
         .into_iter()
         .filter(|item| item["type"] == "configuration_update")
         .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_reasoning_without_capabilities_uses_provider_default() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let mock = responses::mount_sse_once(
+        &server,
+        responses::sse(vec![responses::ev_completed("provider-default")]),
+    )
+    .await;
+    let test = test_codex()
+        .with_model("gpt-5.4")
+        .with_model_info_override("gpt-5.4", |model| {
+            model.supported_reasoning_levels.clear();
+            model.default_reasoning_level = Some(ReasoningEffort::Medium);
+        })
+        .with_config(|config| {
+            config.model_reasoning_effort = Some(ReasoningEffort::Auto);
+            config.auto_reasoning_start_effort = None;
+            config.model_provider.supports_websockets = false;
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    test.submit_text_turn("Routine task").await?;
+    let request = mock.single_request();
+    let body = request.body_json();
+    assert!(body["reasoning"]["effort"].is_null());
+    assert!(
+        !body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| { tool["name"] == "set_reasoning_effort" })
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_reasoning_recovery_restores_changed_effort() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    responses::mount_sse_once(
+        &server,
+        responses::sse(vec![
+            responses::ev_function_call(
+                "auto-change",
+                "set_reasoning_effort",
+                r#"{"effort":"high","reason":"Investigating interactions"}"#,
+            ),
+            responses::ev_completed("auto-change"),
+        ]),
+    )
+    .await;
+    responses::mount_response_once(
+        &server,
+        responses::sse_response(responses::sse(vec![responses::ev_completed("held")]))
+            .set_delay(Duration::from_secs(60)),
+    )
+    .await;
+    let builder = || {
+        test_codex().with_model("gpt-5.4").with_config(|config| {
+            config.model_reasoning_effort = Some(ReasoningEffort::Auto);
+            config.auto_reasoning_start_effort = Some(ReasoningEffort::Low);
+            config.model_provider.supports_websockets = false;
+            config
+                .features
+                .disable(Feature::ReasoningEffortOverride)
+                .unwrap();
+        })
+    };
+    let test = builder().build_with_auto_env(&server).await?;
+    let submission = test
+        .codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "Continue after suspension".into(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    let TurnInputSubmission::Started { turn_id, .. } = submission else {
+        panic!("expected turn")
+    };
+    wait_for_event(&test.codex, |event| matches!(event, EventMsg::ItemCompleted(event)
+        if matches!(&event.item, codex_protocol::items::TurnItem::DynamicToolCall(call)
+            if call.namespace.as_deref() == Some("codex_auto_reasoning") && call.arguments["changes"] == 1)
+    )).await;
+    let thread_settings = test.codex.restorable_thread_settings().await;
+    assert!(matches!(
+        test.codex.suspend_turn_and_shutdown().await?,
+        SuspendTurnOutcome::Suspended { .. }
+    ));
+    let rollout_path = test.codex.rollout_path().unwrap();
+    test.thread_manager
+        .remove_thread(&test.session_configured.thread_id)
+        .await
+        .unwrap();
+    let recovery_server = responses::start_mock_server().await;
+    let mock = responses::mount_sse_once(
+        &recovery_server,
+        responses::sse(vec![responses::ev_completed("recovered-auto")]),
+    )
+    .await;
+    let cwd = test.config.cwd.clone();
+    let mut resume_builder = builder().with_config(move |config| config.cwd = cwd);
+    if let Some(url) = test.executor_environment().exec_server_url() {
+        resume_builder = resume_builder.with_exec_server_url(url);
+    }
+    let resumed = resume_builder
+        .resume(&recovery_server, Arc::clone(&test.home), rollout_path)
+        .await?;
+    resumed
+        .codex
+        .restore_thread_settings(thread_settings)
+        .await?;
+    resumed
+        .codex
+        .recover_turn_if_idle(RecoverTurnRequest {
+            turn_id,
+            thread_settings: ThreadSettingsOverrides::default(),
+            trace: None,
+            prompt_cache_ttl: None,
+            cyber_access_program: None,
+        })
+        .await?;
+    wait_for_event(&resumed.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    assert_eq!(
+        mock.single_request().body_json()["reasoning"]["effort"],
+        "high"
+    );
+    assert_eq!(
+        resumed
+            .codex
+            .thread_settings_snapshot()
+            .await
+            .reasoning_effort,
+        Some(ReasoningEffort::Auto)
+    );
+    Ok(())
 }
 
 pub(super) fn effort_update(effort: ReasoningEffort) -> Value {

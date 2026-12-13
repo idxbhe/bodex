@@ -1091,15 +1091,23 @@ impl ChatWidget {
         )
     }
 
-    fn reasoning_display_name(&self) -> String {
+    pub(super) fn reasoning_display_name(&self) -> String {
         let (_, effort) = self.selected_model_and_effort();
+        if effort == Some(ReasoningEffortConfig::Auto) {
+            let starting = self.config.auto_reasoning_start_effort.as_ref();
+            let active = self.auto_reasoning_active_effort.as_ref().or(starting);
+            return active.map_or_else(
+                || "Auto".into(),
+                |active| format!("Auto · {}", Self::reasoning_effort_label(active)),
+            );
+        }
         Self::status_line_reasoning_effort_label(effort.as_ref())
     }
 
     fn model_with_reasoning_display_name(&self, service_tier: Option<&str>) -> String {
-        let (selected, effort) = self.selected_model_and_effort();
+        let (selected, _) = self.selected_model_and_effort();
         let model = self.model_display_name_for(&selected);
-        let label = Self::status_line_reasoning_effort_label(effort.as_ref());
+        let label = self.reasoning_display_name();
         let service_tier_label = service_tier
             .filter(|_| selected == self.accepted_model())
             .map(|tier| format!(" {tier}"))

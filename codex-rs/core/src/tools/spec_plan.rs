@@ -8,6 +8,7 @@ use crate::tools::code_mode::code_mode_schema_options;
 use crate::tools::code_mode::execute_spec::create_code_mode_tool;
 use crate::tools::effective_tool_mode;
 use crate::tools::handlers::ApplyPatchHandler;
+use crate::tools::handlers::AutoReasoningHandler;
 use crate::tools::handlers::CodeModeExecuteHandler;
 use crate::tools::handlers::CodeModeWaitHandler;
 use crate::tools::handlers::ConfigTool;
@@ -115,10 +116,11 @@ use tracing::instrument;
 
 const IMAGEGEN_TOOL_NAME: &str = "imagegen";
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct CoreToolPlanContext<'a> {
     tool_policy: &'a codex_extension_api::ToolPolicy,
     turn_context: &'a TurnContext,
+    step_settings: Option<Arc<crate::session::step_settings::ResolvedStepSettings>>,
     model_info: &'a ModelInfo,
     environments: &'a TurnEnvironmentSnapshot,
     mcp: &'a codex_mcp::McpBinding,
@@ -189,6 +191,7 @@ pub(crate) fn build_tool_router(
         None => Arc::clone(&session.tool_policy),
     };
     let context = CoreToolPlanContext {
+        step_settings: step_store.get::<crate::session::step_settings::ResolvedStepSettings>(),
         tool_policy: &tool_policy,
         turn_context,
         model_info,
@@ -408,6 +411,7 @@ pub(crate) fn build_core_tool_registry(
         crate::agent::role::spawn_tool_spec::build(&std::collections::BTreeMap::new());
     let context = CoreToolPlanContext {
         tool_policy: &Default::default(),
+        step_settings: None,
         turn_context,
         model_info,
         environments,
@@ -1069,7 +1073,8 @@ pub(super) fn is_hidden_by_code_mode_only(
     tool_name: &ToolName,
     exposure: ToolExposure,
 ) -> bool {
-    tool_mode == ToolMode::CodeModeOnly
+    !(tool_name.name == "set_reasoning_effort" && tool_name.is_default_namespace())
+        && tool_mode == ToolMode::CodeModeOnly
         && exposure.is_available_in_code_mode()
         && codex_code_mode::is_code_mode_nested_tool(&codex_tools::code_mode_name_for_tool_name(
             tool_name,
@@ -1511,6 +1516,23 @@ fn add_core_utility_tools(
     let features = turn_context.config.features.get();
     let environment_mode = tool_environment_mode(context.environments);
     let model_messages = ResolvedModelMessages::from_model(context.model_info);
+    let settings = context
+        .step_settings
+        .clone()
+        .unwrap_or_else(|| turn_context.next_settings());
+    if settings.auto_reasoning.is_some()
+        && context.model_info.auto_reasoning_levels().next().is_some()
+        && !turn_context.root_capabilities_restricted
+    {
+        registry.add(AutoReasoningHandler {
+            efforts: context
+                .model_info
+                .auto_reasoning_levels()
+                .map(|preset| preset.effort.clone())
+                .collect(),
+            current: settings.effective_reasoning_effort(),
+        });
+    }
 
     if turn_context.config.update_plan_enabled {
         registry.add(PlanHandler);

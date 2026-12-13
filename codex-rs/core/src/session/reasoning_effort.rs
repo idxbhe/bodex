@@ -160,7 +160,9 @@ impl Session {
             .resolve_reasoning_effort(settings.effective_reasoning_effort()?);
         // Persistent normalizes to "disabled". Keep unknown custom values out of
         // durable updates so injected items stay bounded to known backend modes.
-        if matches!(&effort, ReasoningEffort::Custom(value) if value != "disabled") {
+        if settings.auto_reasoning.is_none()
+            && matches!(&effort, ReasoningEffort::Custom(value) if value != "disabled")
+        {
             return None;
         }
         Some(effort)

@@ -4,6 +4,60 @@ use super::ReasoningEffort;
 use pretty_assertions::assert_eq;
 
 #[test]
+fn auto_start_validates_custom_efforts_and_excludes_execution_modes() {
+    let mut model = test_model(None);
+    let custom = ReasoningEffort::Custom("provider-deep".into());
+    model.supported_reasoning_levels = [
+        ReasoningEffort::Low,
+        custom.clone(),
+        ReasoningEffort::Ultra,
+        ReasoningEffort::Persistent,
+        ReasoningEffort::Auto,
+    ]
+    .into_iter()
+    .map(|effort| ReasoningEffortPreset {
+        effort,
+        description: String::new(),
+    })
+    .collect();
+    model.default_reasoning_level = Some(custom.clone());
+    assert_eq!(
+        model.auto_reasoning_start(None).unwrap(),
+        Some(custom.clone())
+    );
+    assert_eq!(
+        model.auto_reasoning_start(Some(&custom)).unwrap(),
+        Some(custom)
+    );
+    for invalid in [
+        ReasoningEffort::High,
+        ReasoningEffort::Auto,
+        ReasoningEffort::Ultra,
+        ReasoningEffort::Persistent,
+    ] {
+        assert!(model.auto_reasoning_start(Some(&invalid)).is_err());
+    }
+    assert_eq!(model.auto_reasoning_levels().count(), 2);
+}
+
+#[test]
+fn auto_without_advertised_efforts_uses_provider_default() {
+    let mut model = test_model(None);
+    model.supported_reasoning_levels.clear();
+    model.default_reasoning_level = Some(ReasoningEffort::Medium);
+    assert_eq!(model.auto_reasoning_start(None).unwrap(), None);
+    assert!(
+        model
+            .auto_reasoning_start(Some(&ReasoningEffort::Medium))
+            .is_err()
+    );
+    assert_ne!(
+        model.resolve_reasoning_effort(ReasoningEffort::Auto),
+        ReasoningEffort::Auto
+    );
+}
+
+#[test]
 fn resolves_ultra_using_model_override_and_supported_fallbacks() {
     use ReasoningEffort::High;
     use ReasoningEffort::Low;

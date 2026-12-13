@@ -383,6 +383,9 @@ fn ensure_spawn_agent_effort_supported(
     model_info: &ModelInfo,
     requested: &ReasoningEffort,
 ) -> Result<(), String> {
+    if requested == &ReasoningEffort::Auto {
+        return model_info.auto_reasoning_start(None).map(|_| ());
+    }
     ensure_reasoning_effort_supported(
         model,
         model_info
@@ -409,4 +412,53 @@ fn find_spawn_agent_model_name(
                 "Unknown model `{requested_model}` for spawn_agent. Available models: {available}"
             )
         })
+}
+
+#[cfg(test)]
+mod auto_reasoning_tests {
+    use super::*;
+    use crate::session::step_settings::ResolvedStepSettings;
+    use crate::session::tests::make_session_and_context;
+    use crate::session::tests::update_turn_settings_for_test;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn auto_parent_passes_concrete_effort_to_manual_child() {
+        let (_session, mut turn) = make_session_and_context().await;
+        update_turn_settings_for_test(&mut turn, |settings| {
+            let mut selected = settings.selected().clone();
+            selected.collaboration_mode.settings.reasoning_effort = Some(ReasoningEffort::Auto);
+            *settings = ResolvedStepSettings::new(
+                Arc::new(selected),
+                Arc::clone(&settings.model_info),
+                &Default::default(),
+            );
+            *settings = settings.with_auto_effort(ReasoningEffort::High).unwrap();
+        });
+        let step = StepContext::for_test(Arc::new(turn));
+        let config = build_agent_spawn_config(
+            &BaseInstructions {
+                text: String::new(),
+                provenance: None,
+            },
+            &step,
+        )
+        .unwrap();
+        assert_eq!(config.model_reasoning_effort, Some(ReasoningEffort::High));
+        assert_eq!(
+            step.settings
+                .selected()
+                .collaboration_mode
+                .reasoning_effort(),
+            Some(ReasoningEffort::Auto)
+        );
+        assert!(
+            ensure_spawn_agent_effort_supported(
+                &step.settings.model_info.slug,
+                &step.settings.model_info,
+                &ReasoningEffort::Auto
+            )
+            .is_ok()
+        );
+    }
 }

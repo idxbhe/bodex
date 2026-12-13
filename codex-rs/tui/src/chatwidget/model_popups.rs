@@ -292,7 +292,8 @@ impl ChatWidget {
                 _ => None,
             }
             .filter(|effort| !Self::is_advanced_reasoning_effort(effort));
-            let single_supported_effort = direct_effort.is_some();
+            let single_supported_effort =
+                preset.supported_reasoning_efforts.is_empty() && direct_effort.is_some();
             let preset_for_action = preset.clone();
             let scoped = self.scope_model_picker_event();
             let actions: Vec<SelectionAction> = vec![Box::new(move |tx| {
@@ -561,6 +562,17 @@ impl ChatWidget {
         if all_choices.is_empty() {
             all_choices.push(default_effort.clone());
         }
+        if supported.iter().any(|option| {
+            !matches!(
+                option.effort,
+                ReasoningEffortConfig::Auto
+                    | ReasoningEffortConfig::Ultra
+                    | ReasoningEffortConfig::Persistent
+            )
+        }) && !all_choices.contains(&ReasoningEffortConfig::Auto)
+        {
+            all_choices.insert(0, ReasoningEffortConfig::Auto);
+        }
         let (choices, advanced_choices): (Vec<_>, Vec<_>) = all_choices
             .into_iter()
             .partition(|effort| !Self::is_advanced_reasoning_effort(effort));
@@ -619,6 +631,11 @@ impl ChatWidget {
                 .find(|option| option.effort == effort)
                 .map(|option| option.description.to_string())
                 .filter(|text| !text.is_empty());
+            let description = if effort == ReasoningEffortConfig::Auto {
+                Some("Codex adjusts reasoning during the task".to_string())
+            } else {
+                description
+            };
 
             let show_warning = warn_for_model && warn_effort.as_ref() == Some(&effort);
             let selected_description = if show_warning {
@@ -774,6 +791,7 @@ impl ChatWidget {
 
     pub(super) fn reasoning_effort_label(effort: &ReasoningEffortConfig) -> String {
         match effort {
+            ReasoningEffortConfig::Auto => "Auto".to_string(),
             ReasoningEffortConfig::None => "None".to_string(),
             ReasoningEffortConfig::Minimal => "Minimal".to_string(),
             ReasoningEffortConfig::Low => "Low".to_string(),

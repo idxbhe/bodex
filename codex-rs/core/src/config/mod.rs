@@ -760,9 +760,7 @@ impl AutoCompactConfig {
             min_model_turns_between_compactions: config
                 .min_model_turns_between_compactions
                 .unwrap_or(defaults.min_model_turns_between_compactions),
-            cooldown_seconds: config
-                .cooldown_seconds
-                .unwrap_or(defaults.cooldown_seconds),
+            cooldown_seconds: config.cooldown_seconds.unwrap_or(defaults.cooldown_seconds),
             on_limit_error: config
                 .on_limit_error
                 .map(Into::into)
@@ -1314,6 +1312,7 @@ pub struct Config {
     /// Value to use for `reasoning.effort` when making a request using the
     /// Responses API.
     pub model_reasoning_effort: Option<ReasoningEffort>,
+    pub auto_reasoning_start_effort: Option<ReasoningEffort>,
     /// Optional Plan-mode-specific reasoning effort override used by the TUI.
     ///
     /// When unset, Plan mode uses the built-in Plan preset default (currently
@@ -3759,6 +3758,12 @@ impl Config {
         // Keep the large future off small test thread stacks and share its poll code across callers.
         async move {
         config_layer_stack.validate_project_mitm_profiles()?;
+        if cfg.auto_reasoning_start_effort == Some(ReasoningEffort::Auto) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "auto_reasoning_start_effort must be a concrete effort, not auto",
+            ));
+        }
         if cfg.experimental_thread_store_endpoint.is_some() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -5215,6 +5220,7 @@ impl Config {
                 .and_then(|auto_review| auto_review.circuit_break_action)
                 .unwrap_or_default(),
             model_reasoning_effort: cfg.model_reasoning_effort,
+            auto_reasoning_start_effort: cfg.auto_reasoning_start_effort,
             plan_mode_reasoning_effort: cfg.plan_mode_reasoning_effort,
             model_reasoning_summary: cfg.model_reasoning_summary,
             model_catalog,

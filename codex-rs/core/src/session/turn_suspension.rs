@@ -108,6 +108,9 @@ pub(super) async fn suspend_turn_and_shutdown(
             let _ = task_handle.await;
         }
     }
+    session
+        .emit_auto_reasoning_checkpoint(&task.turn_context)
+        .await;
     // Save any initial input the task had not claimed so a new worker can recover the turn.
     let recorded = session
         .record_pending_initial_input(

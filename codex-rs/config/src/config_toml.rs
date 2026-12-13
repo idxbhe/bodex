@@ -417,6 +417,7 @@ pub struct ConfigToml {
     pub show_raw_agent_reasoning: Option<bool>,
 
     pub model_reasoning_effort: Option<ReasoningEffort>,
+    pub auto_reasoning_start_effort: Option<ReasoningEffort>,
     pub plan_mode_reasoning_effort: Option<ReasoningEffort>,
     pub model_reasoning_summary: Option<ReasoningSummary>,
     /// Optional verbosity control for GPT-5 models (Responses API `text.verbosity`).
@@ -1287,5 +1288,30 @@ credential_file = "{credential_file}"
                 "model_providers.gcp: provider credential_file must be an absolute path"
             ));
         }
+    }
+
+    #[test]
+    fn auto_reasoning_settings_parse_in_global_and_profile_config() {
+        let config: ConfigToml = toml::from_str(
+            r#"
+model_reasoning_effort = "auto"
+auto_reasoning_start_effort = "low"
+[profiles.deep]
+model_reasoning_effort = "auto"
+auto_reasoning_start_effort = "provider-deep"
+"#,
+        )
+        .unwrap();
+        assert_eq!(config.model_reasoning_effort, Some(ReasoningEffort::Auto));
+        assert_eq!(
+            config.auto_reasoning_start_effort,
+            Some(ReasoningEffort::Low)
+        );
+        let profile = &config.profiles["deep"];
+        assert_eq!(profile.model_reasoning_effort, Some(ReasoningEffort::Auto));
+        assert_eq!(
+            profile.auto_reasoning_start_effort,
+            Some(ReasoningEffort::Custom("provider-deep".into()))
+        );
     }
 }

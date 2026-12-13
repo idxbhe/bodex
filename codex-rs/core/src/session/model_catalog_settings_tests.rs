@@ -17,6 +17,7 @@ use std::sync::Arc;
 #[test_case::test_case("invalid-persistent")]
 #[test_case::test_case("invalid-ultra")]
 #[test_case::test_case("unknown")]
+#[test_case::test_case("auto")]
 #[tokio::test]
 async fn correction_changes_only_supported_bounded_choices(scenario: &str) {
     let mut settings = make_session_configuration_for_tests().await.step_settings;
@@ -24,6 +25,7 @@ async fn correction_changes_only_supported_bounded_choices(scenario: &str) {
         "special" | "invalid-persistent" => ReasoningEffort::Persistent,
         "invalid-ultra" => ReasoningEffort::Ultra,
         "unknown" => ReasoningEffort::Custom("future-effort".into()),
+        "auto" => ReasoningEffort::Auto,
         _ => ReasoningEffort::High,
     };
     Arc::make_mut(&mut settings)

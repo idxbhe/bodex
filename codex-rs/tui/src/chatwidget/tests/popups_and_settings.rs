@@ -4510,7 +4510,24 @@ async fn reasoning_popup_shows_extra_high_with_space() {
 }
 
 #[tokio::test]
-async fn single_reasoning_option_skips_selection() {
+async fn reasoning_picker_selects_local_auto_mode() {
+    let (mut chat, mut events, _ops) = make_chatwidget_manual(Some("gpt-5.5")).await;
+    let preset = get_available_model(&chat, "gpt-5.5");
+    chat.open_reasoning_popup(preset);
+    while events.try_recv().is_ok() {}
+    chat.handle_key_event(KeyEvent::from(KeyCode::Char('1')));
+    let selected = std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| {
+        if let AppEvent::ApplyModelSelection { effort, .. } = event {
+            effort
+        } else {
+            None
+        }
+    });
+    assert_eq!(selected, Some(ReasoningEffortConfig::Auto));
+}
+
+#[tokio::test]
+async fn single_concrete_reasoning_option_also_offers_auto() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
 
     let single_effort = vec![ReasoningEffortPreset {
@@ -4542,9 +4559,10 @@ async fn single_reasoning_option_skips_selection() {
 
     let popup = render_bottom_popup(&chat, /*width*/ 80);
     assert!(
-        !popup.contains("Select Reasoning Level"),
-        "expected reasoning selection popup to be skipped"
+        popup.contains("Select Reasoning Level") && popup.contains("Auto"),
+        "expected reasoning selection popup to offer Auto: {popup}"
     );
+    chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
 
     let mut events = Vec::new();
     while let Ok(ev) = rx.try_recv() {
@@ -4555,7 +4573,7 @@ async fn single_reasoning_option_skips_selection() {
         events
             .iter()
             .any(|ev| matches!(ev, AppEvent::ApplyModelSelection { effort: Some(effort), .. } if *effort == ReasoningEffortConfig::High)),
-        "expected reasoning effort to be applied automatically; events: {events:?}"
+        "expected the default concrete effort to remain selected; events: {events:?}"
     );
 }
 

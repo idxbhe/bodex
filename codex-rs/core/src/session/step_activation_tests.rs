@@ -5,6 +5,7 @@ use crate::agents_md_manager::SessionInstructions;
 use crate::context::UserGoalUpdate;
 use crate::session::Submission;
 use crate::session::handlers::submission_loop;
+use crate::session::session::SessionSettingsUpdate;
 use crate::session::step_context::StepContext;
 use crate::session::step_settings::StepSettings;
 use crate::session::tests::HeldStepTask;
@@ -551,6 +552,125 @@ async fn activation_fixture(models: Vec<ModelInfo>) -> ActivationFixture {
         finish,
         lookup,
     }
+}
+
+#[tokio::test]
+async fn auto_reasoning_rejects_stale_calls_and_respects_manual_override() {
+    let fixture = activation_fixture(activation_models()).await;
+    let session = &fixture.session;
+    let turn = &fixture.turn;
+    assert_eq!(
+        session
+            .apply_turn_settings(
+                &turn.sub_id,
+                TurnSettingsUpdate {
+                    effort: Some(Some(ReasoningEffort::Auto)),
+                    ..Default::default()
+                }
+            )
+            .await,
+        TurnSettingsUpdateOutcome::Applied
+    );
+    let captured = session
+        .capture_step_context(Arc::clone(turn), &CancellationToken::new())
+        .await
+        .unwrap();
+    let target = session.live_turn_settings(&turn.sub_id).await.unwrap();
+    session
+        .apply_auto_reasoning_effort(&target, ReasoningEffort::High, "analysis".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        target.current.reasoning_effort(),
+        captured.settings.reasoning_effort()
+    );
+    let next = session
+        .capture_step_context(Arc::clone(turn), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        next.settings.effective_reasoning_effort(),
+        Some(ReasoningEffort::High)
+    );
+    assert!(
+        session
+            .apply_auto_reasoning_effort(&target, ReasoningEffort::Low, "stale".into())
+            .await
+            .is_err()
+    );
+    session
+        .update_settings(SessionSettingsUpdate {
+            step_settings: StepSettingsUpdate {
+                effort: Some(Some(ReasoningEffort::Auto)),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let steered = session
+        .capture_step_context(Arc::clone(turn), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        steered.settings.effective_reasoning_effort(),
+        Some(ReasoningEffort::High)
+    );
+    assert_eq!(steered.settings.auto_reasoning.as_ref().unwrap().changes, 1);
+    let target = session.live_turn_settings(&turn.sub_id).await.unwrap();
+    fixture.lookup.release();
+    let fallback = turn
+        .with_model(MODEL_B.to_owned(), &session.services.models_manager)
+        .await;
+    assert_eq!(
+        fallback.next_settings().effective_reasoning_effort(),
+        Some(ReasoningEffort::High)
+    );
+    assert_eq!(
+        fallback
+            .next_settings()
+            .auto_reasoning
+            .as_ref()
+            .unwrap()
+            .changes,
+        1
+    );
+    session
+        .apply_auto_reasoning_effort(&target, ReasoningEffort::Low, "routine".into())
+        .await
+        .unwrap();
+    session
+        .update_settings(SessionSettingsUpdate {
+            step_settings: StepSettingsUpdate {
+                effort: Some(Some(ReasoningEffort::High)),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        session
+            .apply_auto_reasoning_effort(&target, ReasoningEffort::Low, "stale".into())
+            .await
+            .is_err()
+    );
+    let manual = session
+        .capture_step_context(Arc::clone(turn), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(manual.settings.auto_reasoning.is_none());
+    assert_eq!(
+        manual.settings.effective_reasoning_effort(),
+        Some(ReasoningEffort::High)
+    );
+    session.abort_all_tasks(TurnAbortReason::Replaced).await;
+    assert!(
+        session
+            .apply_auto_reasoning_effort(&target, ReasoningEffort::Low, "cancelled".into())
+            .await
+            .is_err()
+    );
 }
 
 fn step_values(

@@ -50,6 +50,16 @@ fn resolve_reasoning_effort(
             model.default_reasoning_effort.clone()
         });
     };
+    if effort == "auto"
+        && model.supported_reasoning_efforts.iter().any(|option| {
+            !matches!(
+                option.effort,
+                ReasoningEffort::Auto | ReasoningEffort::Ultra | ReasoningEffort::Persistent
+            )
+        })
+    {
+        return Ok(ReasoningEffort::Auto);
+    }
     let supported = if model.supported_reasoning_efforts.is_empty() {
         (model.default_reasoning_effort.as_str() == effort)
             .then_some(&model.default_reasoning_effort)

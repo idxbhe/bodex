@@ -254,8 +254,8 @@ use codex_protocol::error::Result as CodexResult;
 use codex_protocol::exec_output::StreamOutput;
 
 pub(crate) mod async_compaction;
-pub(crate) mod auto_compact_policy;
 mod audio_transcript_capture;
+pub(crate) mod auto_compact_policy;
 pub(crate) mod file_audio;
 pub(crate) use file_audio::FileAudioDurations;
 
@@ -1004,6 +1004,16 @@ impl Session {
             token_budget::apply_model_defaults(Arc::make_mut(&mut config), &model_info);
         }
         let configured_config = Arc::clone(&config);
+        if config.auto_reasoning_start_effort == Some(ReasoningEffort::Auto) {
+            return Err(CodexErr::InvalidRequest(
+                "auto_reasoning_start_effort must be a concrete effort, not auto".into(),
+            ));
+        }
+        if config.model_reasoning_effort == Some(ReasoningEffort::Auto) {
+            model_info
+                .auto_reasoning_start(config.auto_reasoning_start_effort.as_ref())
+                .map_err(CodexErr::InvalidRequest)?;
+        }
         let inherited =
             resolve_multi_agent_version(&conversation_history, inherited_multi_agent_version);
         // The feature selects the shared runtime. A fresh root's first turn selects
@@ -1975,6 +1985,21 @@ impl Session {
             InitialHistory::Resumed(resumed_history) => {
                 let turn_context = self.new_default_turn().await;
                 let rollout_items = resumed_history.history;
+                {
+                    let mut state = self.state.lock().await;
+                    for item in rollout_items.iter() {
+                        if let Some(EventMsg::ItemCompleted(event)) = item.event_msg()
+                            && let TurnItem::DynamicToolCall(call) = &event.item
+                            && call.namespace.as_deref() == Some("codex_auto_reasoning")
+                            && call.tool == "set_reasoning_effort"
+                            && call.success == Some(true)
+                        {
+                            state
+                                .recovered_auto_reasoning
+                                .insert(event.turn_id.clone(), call.arguments.clone());
+                        }
+                    }
+                }
                 if matches!(
                     rollout_items
                         .iter()
@@ -2448,6 +2473,17 @@ impl Session {
                     .turn_environments
                     .update_configured_selections(&updated.environments);
             }
+            if updated.step_settings.collaboration_mode
+                != state.session_configuration.step_settings.collaboration_mode
+                || updates
+                    .step_settings
+                    .effort
+                    .as_ref()
+                    .is_some_and(|effort| *effort != Some(ReasoningEffort::Auto))
+            {
+                state.reasoning_settings_generation =
+                    state.reasoning_settings_generation.wrapping_add(1);
+            }
             state.session_configuration = updated;
             let explicit_service_tier = updates.step_settings.service_tier.is_some();
             let retry_failed_handoff = updates.host_acceptance_in_reply
@@ -2701,6 +2737,16 @@ impl Session {
                 .model_reasoning_effort
                 .clone()
                 .or_else(|| model.default_reasoning_level.clone())
+                .and_then(|effort| {
+                    if effort == ReasoningEffort::Auto {
+                        model
+                            .auto_reasoning_start(config.auto_reasoning_start_effort.as_ref())
+                            .ok()
+                            .flatten()
+                    } else {
+                        Some(effort)
+                    }
+                })
             {
                 // Without overrides, the parent's selected effort is its request baseline.
                 reasoning_effort_pin = ReasoningEffortPin::Active {
@@ -4792,25 +4838,67 @@ impl Session {
         // Read the step's model and record its environments together so an update cannot split them.
         // Match apply_turn_settings and activate_turn_environments: active_turn before state.
         // Wait for executor startup below, after releasing both locks.
-        let (mut settings, active_collaboration_mode, environments, inherited_environments) = {
-            let _active = self
-                .active_turn
-                .lock()
-                .or_cancel(cancellation_token)
-                .await?;
-            let state = self.state.lock().or_cancel(cancellation_token).await?;
-            let settings = turn_context.next_step_settings.load_full();
-            let active_collaboration_mode =
-                settings.active_collaboration_mode(state.history.reference_context_item_ref());
-            (
-                settings,
-                active_collaboration_mode,
-                self.services.turn_environments.snapshot(),
-                self.features
-                    .enabled(Feature::SubagentThreadEnvironments)
-                    .then(|| self.services.turn_environments.configured_snapshot_now()),
-            )
-        };
+        let (mut settings, active_collaboration_mode, environments, inherited_environments) =
+            {
+                let _active = self
+                    .active_turn
+                    .lock()
+                    .or_cancel(cancellation_token)
+                    .await?;
+                let state = self.state.lock().or_cancel(cancellation_token).await?;
+                let mut settings = turn_context.next_step_settings.load_full();
+                if settings.auto_reasoning.as_ref().is_some_and(|auto| {
+                    auto.settings_generation != state.reasoning_settings_generation
+                }) {
+                    let selected = &state.session_configuration.step_settings;
+                    let mut retained = settings.selected().clone();
+                    retained.collaboration_mode.settings.reasoning_effort =
+                        selected.collaboration_mode.reasoning_effort();
+                    let mut next = ResolvedStepSettings::new(
+                        Arc::new(retained),
+                        Arc::clone(&settings.model_info),
+                        &self.features,
+                    );
+                    next.initialize_auto_reasoning(
+                        turn_context.config.auto_reasoning_start_effort.as_ref(),
+                    )
+                    .map_err(CodexErr::InvalidRequest)?;
+                    if let Some(auto) = &mut next.auto_reasoning {
+                        auto.settings_generation = state.reasoning_settings_generation;
+                    }
+                    settings = Arc::new(next);
+                    turn_context.next_step_settings.store(Arc::clone(&settings));
+                }
+                if settings.auto_reasoning.is_some() {
+                    settings = Arc::new(
+                        settings
+                            .settle_auto_effort()
+                            .map_err(CodexErr::InvalidRequest)?,
+                    );
+                    turn_context.next_step_settings.store(Arc::clone(&settings));
+                    if let Some(catalog) = self.services.models_manager.refreshed_model_catalog()
+                        && let Some(model) = catalog
+                            .iter()
+                            .find(|model| model.slug == settings.model_info.slug)
+                        && let Some(effort) = settings.effective_reasoning_effort()
+                    {
+                        model
+                            .auto_reasoning_start(Some(&effort))
+                            .map_err(CodexErr::InvalidRequest)?;
+                    }
+                }
+                let active_collaboration_mode =
+                    settings.active_collaboration_mode(state.history.reference_context_item_ref());
+                (
+                    settings,
+                    active_collaboration_mode,
+                    self.services.turn_environments.snapshot(),
+                    self.features
+                        .enabled(Feature::SubagentThreadEnvironments)
+                        .then(|| self.services.turn_environments.configured_snapshot_now()),
+                )
+            };
+        self.emit_auto_reasoning_checkpoint(&turn_context).await;
         if self.inherits_root_service_tier(&turn_context) {
             let root_service_tier = tokio::select! {
                 biased;
@@ -4827,6 +4915,7 @@ impl Session {
                 );
                 inherited_settings.mcp_approvals_reviewer_override =
                     settings.mcp_approvals_reviewer_override;
+                inherited_settings.auto_reasoning = settings.auto_reasoning.clone();
                 settings = Arc::new(inherited_settings);
             }
         }
@@ -5073,6 +5162,7 @@ impl Session {
             }
             drop(catalogs);
             extension_data.insert(selected_plugins);
+            extension_data.insert_arc(Arc::clone(&settings));
             let tool_router = turn::built_tools(
                 self.as_ref(),
                 turn_context.as_ref(),

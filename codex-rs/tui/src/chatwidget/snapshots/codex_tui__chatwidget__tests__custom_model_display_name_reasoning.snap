@@ -6,7 +6,8 @@ expression: "render_bottom_popup(&chat, 80)"
   Select Reasoning Level for GPT-5.6 Luna
 
 
-  1. Low                       Quick answers
-› 2. High (default) (current)  Deeper reasoning
+  1. Auto                      Codex adjusts reasoning during the task
+  2. Low                       Quick answers
+› 3. High (default) (current)  Deeper reasoning
 
   enter default · s session · esc back

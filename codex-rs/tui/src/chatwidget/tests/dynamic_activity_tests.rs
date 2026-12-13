@@ -31,6 +31,27 @@ fn dynamic_item(id: &str, status: DynamicToolCallStatus) -> AppServerThreadItemP
 }
 
 #[tokio::test]
+async fn auto_reasoning_status_tracks_runtime_effort_and_manual_selection() {
+    let (mut chat, _events, _ops) = make_chatwidget_manual(None).await;
+    chat.set_reasoning_effort(Some(ReasoningEffortConfig::Auto));
+    chat.config.auto_reasoning_start_effort = Some(ReasoningEffortConfig::Low);
+    assert_eq!(chat.reasoning_display_name(), "Auto · Low");
+    chat.handle_dynamic_tool_item_now(AppServerThreadItemPayload::DynamicToolCall {
+        id: "auto-state".into(),
+        namespace: Some("codex_auto_reasoning".into()),
+        tool: "set_reasoning_effort".into(),
+        arguments: json!({"mode": "auto", "effort": "high", "reason": "deeper analysis"}),
+        status: DynamicToolCallStatus::Completed,
+        success: Some(true),
+        content_items: Some(Vec::new()),
+        duration_ms: None,
+    });
+    assert_eq!(chat.reasoning_display_name(), "Auto · High");
+    chat.set_reasoning_effort(Some(ReasoningEffortConfig::Low));
+    assert_eq!(chat.reasoning_display_name(), "low");
+}
+
+#[tokio::test]
 async fn terminal_dynamic_activity_retains_calls_across_both_fallbacks() {
     let mut outputs = Vec::new();
     for (owned_enabled, alternate_screen) in

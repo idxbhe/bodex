@@ -25,6 +25,22 @@ impl ChatWidget {
     }
 
     pub(crate) fn handle_dynamic_tool_item_now(&mut self, item: ThreadItemPayload) {
+        if let ThreadItemPayload::DynamicToolCall {
+            namespace,
+            tool,
+            arguments,
+            success: Some(true),
+            ..
+        } = &item
+            && namespace.as_deref() == Some("codex_auto_reasoning")
+            && tool == "set_reasoning_effort"
+        {
+            self.auto_reasoning_active_effort = arguments
+                .get("effort")
+                .cloned()
+                .and_then(|effort| serde_json::from_value(effort).ok());
+            self.refresh_status_surfaces();
+        }
         let ThreadItemPayload::DynamicToolCall { id, .. } = &item else {
             return;
         };

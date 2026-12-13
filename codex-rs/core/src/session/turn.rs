@@ -17,6 +17,7 @@ use crate::compact_remote_v2::BackgroundCompactionCandidate;
 use crate::compact_remote_v2::run_inline_remote_auto_compact_task as run_inline_remote_auto_compact_task_v2;
 use crate::connectors;
 use crate::context::ContextualUserFragment;
+use crate::context::DeveloperInstructions;
 use crate::context::UserVerificationNotice;
 use crate::context::world_state::AdditionalContextState;
 use crate::context_manager::rejected_audio;
@@ -2131,12 +2132,23 @@ pub(super) fn collect_explicit_app_ids_from_skill_items(
 
 #[instrument(level = "trace", skip_all)]
 pub(crate) fn build_prompt(
-    input: Vec<ResponseItem>,
+    mut input: Vec<ResponseItem>,
     step_context: &StepContext,
-    base_instructions: BaseInstructions,
+    mut base_instructions: BaseInstructions,
     incremental_tools: bool,
 ) -> Prompt {
     let turn_context = &step_context.turn;
+    if !turn_context.root_capabilities_restricted
+        && let Some(instructions) = step_context.settings.auto_reasoning_instructions()
+    {
+        if incremental_tools {
+            input.push(ContextualUserFragment::into(DeveloperInstructions::new(
+                instructions,
+            )));
+        } else {
+            base_instructions.text.push_str(&instructions);
+        }
+    }
     Prompt {
         input,
         tools: if incremental_tools {
@@ -2205,6 +2217,10 @@ async fn run_sampling_request(
     unfinished_plan_id: &mut Option<String>,
     cancellation_token: CancellationToken,
 ) -> CodexResult<Option<(SamplingRequestResult, Vec<String>)>> {
+    step_context
+        .settings
+        .validate_auto_reasoning()
+        .map_err(CodexErr::InvalidRequest)?;
     let turn_context = Arc::clone(&step_context.turn);
     let preempt = step_context.preempt.clone().unwrap_or_default();
     let _input_watch = if let Some(preempt) = &step_context.preempt {

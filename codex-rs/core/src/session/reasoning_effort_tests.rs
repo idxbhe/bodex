@@ -15,6 +15,67 @@ use pretty_assertions::assert_eq;
 use std::sync::Arc;
 use test_case::test_case;
 
+#[test_case(false; "request parameter") ]
+#[test_case(true; "native updates") ]
+#[tokio::test]
+async fn auto_compaction_lookup_preserves_runtime_selection(native: bool) {
+    let (session, turn, _events) = make_session_and_context_with_auth_and_config_and_rx(
+        CodexAuth::from_api_key("Test API Key"),
+        Vec::new(),
+        |config| {
+            config
+                .features
+                .set_enabled(Feature::ReasoningEffortOverride, native)
+                .unwrap();
+        },
+    )
+    .await;
+    let mut model = (*turn.initial_settings.model_info).clone();
+    model.supports_reasoning_effort_updates = native;
+    model.supported_reasoning_levels = [ReasoningEffort::Low, ReasoningEffort::High]
+        .into_iter()
+        .map(|effort| ReasoningEffortPreset {
+            description: effort.to_string(),
+            effort,
+        })
+        .collect();
+    let mut selected = turn.initial_settings.selected().clone();
+    selected.collaboration_mode.settings.reasoning_effort = Some(ReasoningEffort::Auto);
+    let mut settings =
+        ResolvedStepSettings::new(Arc::new(selected), Arc::new(model), &Default::default());
+    settings
+        .initialize_auto_reasoning(Some(&ReasoningEffort::Low))
+        .unwrap();
+    let baseline = session
+        .reasoning_effort_for_request(&settings, RequestEffortUsage::Sampling)
+        .await;
+    let changed = settings.with_auto_effort(ReasoningEffort::High).unwrap();
+    let expected = if native {
+        baseline.clone()
+    } else {
+        Some(ReasoningEffort::High)
+    };
+    for _attempt in 0..2 {
+        assert_eq!(
+            session
+                .reasoning_effort_for_request(&changed, RequestEffortUsage::Compaction)
+                .await,
+            expected
+        );
+        assert_eq!(
+            changed.effective_reasoning_effort(),
+            Some(ReasoningEffort::High)
+        );
+        assert_eq!(changed.auto_reasoning.as_ref().unwrap().changes, 1);
+    }
+    assert_eq!(
+        session
+            .reasoning_effort_for_request(&changed, RequestEffortUsage::Sampling)
+            .await,
+        expected
+    );
+}
+
 #[test_case(ReasoningEffort::High, ReasoningEffort::Low; "disallowed_high")]
 #[test_case(ReasoningEffort::Ultra, ReasoningEffort::Low; "valid_ultra")]
 #[test_case(ReasoningEffort::Persistent, ReasoningEffort::Low; "valid_persistent")]

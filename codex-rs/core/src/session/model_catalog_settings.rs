@@ -79,7 +79,10 @@ fn effort_rank(effort: &ReasoningEffort) -> Option<usize> {
         ReasoningEffort::High => Some(4),
         ReasoningEffort::XHigh => Some(5),
         ReasoningEffort::Max => Some(6),
-        ReasoningEffort::Ultra | ReasoningEffort::Persistent | ReasoningEffort::Custom(_) => None,
+        ReasoningEffort::Auto
+        | ReasoningEffort::Ultra
+        | ReasoningEffort::Persistent
+        | ReasoningEffort::Custom(_) => None,
     }
 }
 

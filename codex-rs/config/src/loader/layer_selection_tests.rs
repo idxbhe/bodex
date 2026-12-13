@@ -257,13 +257,18 @@ fn windows_local_managed_configuration_ignores_legacy_file_but_detects_requireme
 }
 
 async fn load_work_profile(codex_home: &Path, base_config: &str) -> io::Result<ConfigLayerStack> {
+    load_work_profile_with_config(codex_home, base_config, r#"model = "gpt-work-v2""#).await
+}
+
+async fn load_work_profile_with_config(
+    codex_home: &Path,
+    base_config: &str,
+    profile: &str,
+) -> io::Result<ConfigLayerStack> {
     std::fs::write(codex_home.join(CONFIG_TOML_FILE), base_config)
         .expect("write default user config");
-    std::fs::write(
-        codex_home.join("work.config.toml"),
-        r#"model = "gpt-work-v2""#,
-    )
-    .expect("write selected user config");
+    std::fs::write(codex_home.join("work.config.toml"), profile)
+        .expect("write selected user config");
 
     let mut overrides = LoaderOverrides::without_managed_config_for_tests();
     overrides.user_config_path = Some(AbsolutePathBuf::resolve_path_against_base(
@@ -281,6 +286,37 @@ async fn load_work_profile(codex_home: &Path, base_config: &str) -> io::Result<C
         &NoopThreadConfigLoader,
     )
     .await
+}
+
+#[tokio::test]
+async fn auto_reasoning_profile_inherits_and_overrides_starting_effort() {
+    let tmp = tempdir().expect("tempdir");
+    for (profile, expected) in [
+        (r#"model_reasoning_effort = "auto""#, "low"),
+        (
+            r#"model_reasoning_effort = "auto"
+auto_reasoning_start_effort = "provider-deep""#,
+            "provider-deep",
+        ),
+    ] {
+        let stack = load_work_profile_with_config(
+            tmp.path(),
+            r#"model_reasoning_effort = "medium"
+auto_reasoning_start_effort = "low""#,
+            profile,
+        )
+        .await
+        .unwrap();
+        let config: crate::config_toml::ConfigToml = stack.effective_config().try_into().unwrap();
+        assert_eq!(
+            config.model_reasoning_effort,
+            Some(codex_protocol::openai_models::ReasoningEffort::Auto)
+        );
+        assert_eq!(
+            config.auto_reasoning_start_effort.unwrap().as_str(),
+            expected
+        );
+    }
 }
 
 #[test_case::test_case(
