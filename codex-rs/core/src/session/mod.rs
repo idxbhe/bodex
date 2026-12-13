@@ -4870,22 +4870,21 @@ impl Session {
                     turn_context.next_step_settings.store(Arc::clone(&settings));
                 }
                 if settings.auto_reasoning.is_some() {
+                    if let Some(catalog) = self.services.models_manager.refreshed_model_catalog()
+                        && let Some(model) = catalog
+                            .iter()
+                            .find(|model| model.slug == settings.model_info.slug)
+                    {
+                        settings
+                            .validate_auto_reasoning_catalog(model)
+                            .map_err(CodexErr::InvalidRequest)?;
+                    }
                     settings = Arc::new(
                         settings
                             .settle_auto_effort()
                             .map_err(CodexErr::InvalidRequest)?,
                     );
                     turn_context.next_step_settings.store(Arc::clone(&settings));
-                    if let Some(catalog) = self.services.models_manager.refreshed_model_catalog()
-                        && let Some(model) = catalog
-                            .iter()
-                            .find(|model| model.slug == settings.model_info.slug)
-                        && let Some(effort) = settings.effective_reasoning_effort()
-                    {
-                        model
-                            .auto_reasoning_start(Some(&effort))
-                            .map_err(CodexErr::InvalidRequest)?;
-                    }
                 }
                 let active_collaboration_mode =
                     settings.active_collaboration_mode(state.history.reference_context_item_ref());

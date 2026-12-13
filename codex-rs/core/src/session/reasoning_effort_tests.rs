@@ -74,6 +74,14 @@ async fn auto_compaction_lookup_preserves_runtime_selection(native: bool) {
             .await,
         expected
     );
+    session.state.lock().await.reasoning_effort_pin = crate::state::ReasoningEffortPin::Compacted;
+    assert_eq!(
+        session
+            .reasoning_effort_for_request(&changed, RequestEffortUsage::Sampling)
+            .await,
+        Some(ReasoningEffort::High)
+    );
+    assert_eq!(changed.auto_reasoning.as_ref().unwrap().changes, 1);
 }
 
 #[test_case(ReasoningEffort::High, ReasoningEffort::Low; "disallowed_high")]

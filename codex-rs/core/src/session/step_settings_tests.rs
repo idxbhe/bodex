@@ -349,6 +349,62 @@ fn configured_settings() -> StepSettings {
 }
 
 #[test]
+fn catalog_rejection_keeps_pending_change_until_a_valid_request() {
+    let mut selected = configured_settings();
+    selected.collaboration_mode.settings.reasoning_effort = Some(ReasoningEffort::Auto);
+    let mut model = model_info_from_slug("gpt-5.5");
+    model.supported_reasoning_levels = [ReasoningEffort::Low, ReasoningEffort::High]
+        .into_iter()
+        .map(
+            |effort| codex_protocol::openai_models::ReasoningEffortPreset {
+                description: effort.to_string(),
+                effort,
+            },
+        )
+        .collect();
+    let catalog = Arc::new(codex_protocol::openai_models::CatalogModel {
+        model: Arc::new(model.clone()),
+        origin: codex_protocol::openai_models::ModelOrigin::Provider,
+    });
+    let mut settings = ResolvedStepSettings::new(Arc::new(selected), catalog, &Features::default());
+    settings
+        .initialize_auto_reasoning(Some(&ReasoningEffort::Low))
+        .unwrap();
+    settings
+        .propose_auto_effort(ReasoningEffort::High, "analysis".into())
+        .unwrap();
+    let saved = settings.auto_reasoning_checkpoint();
+    let mut refreshed = model.clone();
+    refreshed
+        .supported_reasoning_levels
+        .retain(|level| level.effort == ReasoningEffort::Low);
+    for _attempt in 0..2 {
+        assert!(
+            settings
+                .validate_auto_reasoning_catalog(&refreshed)
+                .is_err()
+        );
+        assert_eq!(settings.auto_reasoning_checkpoint(), saved);
+        assert_eq!(
+            settings.effective_reasoning_effort(),
+            Some(ReasoningEffort::Low)
+        );
+    }
+    settings.validate_auto_reasoning_catalog(&model).unwrap();
+    let applied = settings.settle_auto_effort().unwrap();
+    let retried = applied.settle_auto_effort().unwrap();
+    assert_eq!(
+        retried.effective_reasoning_effort(),
+        Some(ReasoningEffort::High)
+    );
+    assert_eq!(retried.auto_reasoning.as_ref().unwrap().changes, 1);
+    assert_eq!(
+        applied.effective_reasoning_effort(),
+        Some(ReasoningEffort::High)
+    );
+}
+
+#[test]
 fn auto_without_capabilities_omits_effort_and_preserves_catalog_defaults() {
     let mut selected = configured_settings();
     selected.collaboration_mode.settings.reasoning_effort = Some(ReasoningEffort::Auto);

@@ -242,6 +242,26 @@ impl ResolvedStepSettings {
         Ok(())
     }
 
+    pub(crate) fn validate_auto_reasoning_catalog(
+        &self,
+        model: &codex_protocol::openai_models::ModelInfo,
+    ) -> Result<(), String> {
+        if let Some(auto) = &self.auto_reasoning {
+            let pending = auto
+                .pending
+                .lock()
+                .map_err(|_| "Auto reasoning state unavailable.")?;
+            let effort = match &*pending {
+                AutoReasoningPending::Selected(effort, _) => Some(effort),
+                _ => auto.active_effort.as_ref(),
+            };
+            if let Some(effort) = effort {
+                model.auto_reasoning_start(Some(effort))?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn with_auto_effort(&self, effort: ReasoningEffort) -> Result<Self, String> {
         let mut next = self.clone();
         let auto = next

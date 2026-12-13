@@ -347,6 +347,7 @@ impl ModelLookupGate {
 #[derive(Debug)]
 struct GatedModelsManager {
     inner: StaticModelsManager,
+    refreshed: StdMutex<Option<Arc<[ModelInfo]>>>,
     first_b_lookup: StdMutex<Option<Arc<ModelLookupGate>>>,
 }
 
@@ -355,6 +356,7 @@ impl GatedModelsManager {
         let lookup = Arc::new(ModelLookupGate::default());
         (
             Arc::new(Self {
+                refreshed: StdMutex::new(None),
                 inner: StaticModelsManager::new(
                     /*auth_manager*/ None,
                     ModelsResponse { models },
@@ -368,6 +370,10 @@ impl GatedModelsManager {
 }
 
 impl ModelsManager for GatedModelsManager {
+    fn refreshed_model_catalog(&self) -> Option<Arc<[ModelInfo]>> {
+        self.refreshed.lock().unwrap().clone()
+    }
+
     fn ensure_initialized(&self, factory: HttpClientFactory) -> ModelsManagerFuture<'_, ()> {
         self.inner.ensure_initialized(factory)
     }
@@ -497,6 +503,7 @@ async fn thread_metadata_and_goal_recording_do_not_resolve_the_selected_model() 
 
 struct ActivationFixture {
     session: Arc<Session>,
+    models: Arc<GatedModelsManager>,
     turn: Arc<TurnContext>,
     finish: Arc<Notify>,
     lookup: Arc<ModelLookupGate>,
@@ -507,7 +514,7 @@ async fn activation_fixture(models: Vec<ModelInfo>) -> ActivationFixture {
     let mut session = Arc::new(session);
     let mutable = Arc::get_mut(&mut session).expect("unshared test session");
     let (models, lookup) = GatedModelsManager::new(models);
-    mutable.services.models_manager = models;
+    mutable.services.models_manager = models.clone();
     for feature in [
         Feature::SubagentThreadEnvironments,
         Feature::StepModelSwitching,
@@ -548,10 +555,71 @@ async fn activation_fixture(models: Vec<ModelInfo>) -> ActivationFixture {
         .await;
     ActivationFixture {
         session,
+        models,
         turn,
         finish,
         lookup,
     }
+}
+
+#[tokio::test]
+async fn auto_reasoning_catalog_refresh_rejects_pending_effort_without_applying_it() {
+    let fixture = activation_fixture(activation_models()).await;
+    let session = &fixture.session;
+    let turn = &fixture.turn;
+    assert_eq!(
+        session
+            .apply_turn_settings(
+                &turn.sub_id,
+                TurnSettingsUpdate {
+                    effort: Some(Some(ReasoningEffort::Auto)),
+                    ..Default::default()
+                }
+            )
+            .await,
+        TurnSettingsUpdateOutcome::Applied
+    );
+    session
+        .capture_step_context(Arc::clone(turn), &CancellationToken::new())
+        .await
+        .unwrap();
+    let target = session.live_turn_settings(&turn.sub_id).await.unwrap();
+    session
+        .apply_auto_reasoning_effort(&target, ReasoningEffort::High, "analysis".into())
+        .await
+        .unwrap();
+    let saved = turn.next_settings().auto_reasoning_checkpoint();
+    let mut refreshed = activation_models();
+    for model in &mut refreshed {
+        model
+            .supported_reasoning_levels
+            .retain(|preset| preset.effort != ReasoningEffort::High);
+    }
+    *fixture.models.refreshed.lock().unwrap() = Some(refreshed.into());
+    assert!(
+        session
+            .capture_step_context(Arc::clone(turn), &CancellationToken::new())
+            .await
+            .is_err()
+    );
+    assert_eq!(turn.next_settings().auto_reasoning_checkpoint(), saved);
+    assert!(
+        session
+            .apply_auto_reasoning_effort(&target, ReasoningEffort::High, "retired level".into())
+            .await
+            .is_err()
+    );
+    *fixture.models.refreshed.lock().unwrap() = Some(activation_models().into());
+    let next = session
+        .capture_step_context(Arc::clone(turn), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        next.settings.effective_reasoning_effort(),
+        Some(ReasoningEffort::High)
+    );
+    assert_eq!(next.settings.auto_reasoning.as_ref().unwrap().changes, 1);
+    session.abort_all_tasks(TurnAbortReason::Replaced).await;
 }
 
 #[tokio::test]
@@ -772,6 +840,7 @@ async fn submitted_sparse_updates_preserve_captured_steps_and_ordering() {
         turn,
         lookup,
         finish,
+        ..
     } = activation_fixture(models).await;
     let model_manager_config = {
         let state = session.state.lock().await;
@@ -999,6 +1068,7 @@ async fn delayed_activation_does_not_retarget_a_task(change: TaskChangeDuringLoo
         turn,
         finish,
         lookup,
+        ..
     } = activation_fixture(models).await;
     let desired = desired_step_settings(&session).await;
     let original = turn.next_step_settings.load_full();
